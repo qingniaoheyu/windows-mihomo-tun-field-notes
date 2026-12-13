@@ -216,7 +216,8 @@ cannot resolve WSL IP (got: ), skip
 | 央视频 | `http://<host-ip>:18770/` |
 | 浙江广电 | `http://<host-ip>:18095/` |
 | Immich | `http://<host-ip>:2284/` |
-| HomeAssistant | `http://<host-ip>:18123/` |
+| HomeAssistant（**保留原端口**） | `http://<host-ip>:8123/` ← 推荐 |
+| HomeAssistant（备用） | `http://<host-ip>:18123/` |
 | AdGuard 面板 | `http://<host-ip>:3000/`（原生 Windows，无需转发） |
 
 ## 补充：容易被漏掉的服务 —— HA 用 host 网络模式
@@ -266,3 +267,43 @@ HA 以 host 网络运行时的实测占用：
 
 同时它的日志在正常滚动（传感器状态 POST 返回 200），可用来确认"容器活着且在干活"，
 比只看 `Up` 状态可靠。
+
+## 教训：改端口别忘了"兼容旧地址"
+
+把服务搬到新端口（例如 `8090 → 18090`）时，**服务端是通了，客户端会挂**。
+
+真实现象：手机一直连 `:8123`（HomeAssistant），而新版只暴露了 `:18123`。
+代理日志里刷：
+
+```
+dial DIRECT ... <phone> --> <host-ip>:8123 error: dial tcp ... failed
+```
+
+用户只会说"手机不行"，但服务端所有检查都正常——因为问题在**客户端存的旧 URL**。
+
+### 处理原则
+
+1. **能用原端口就用原端口**。nat 模式下原端口在宿主机通常是空闲的
+   （服务绑在 WSL 命名空间里），可以同时绑原端口转发；
+2. 只有在原端口确实被占用时，才改用偏移端口（见 `PIT-011`）；
+3. **两个映射都写进对账脚本**，否则 WSL 重启后兼容端口会丢。
+
+```powershell
+# 保留原端口 + 备用端口
+netsh interface portproxy add v4tov4 listenport=8123  listenaddress=0.0.0.0 connectport=8123 connectaddress=<wsl-ip>
+netsh interface portproxy add v4tov4 listenport=18123 listenaddress=0.0.0.0 connectport=8123 connectaddress=<wsl-ip>
+```
+
+### 排查这类问题的最快路径
+
+不要先查服务端，**先看代理日志里的失败目标端口**：
+
+```powershell
+Select-String -Path <mihomo log> -Pattern '192\.168\.31\.' |
+  Where-Object { $_.Line -match 'error' } |
+  ForEach-Object { if ($_.Line -match '-->\s*([^\s:]+):(\d+)') { $Matches[1] + ':' + $Matches[2] } } |
+  Group-Object | Sort-Object Count -Descending
+```
+
+如果某个 `<host-ip>:<port>` 反复失败，而该端口在宿主机没有监听，
+基本就是这个问题。

@@ -700,3 +700,91 @@ records:
       sensor POSTs returning 200 with CPU 0.13% / 473 MiB.
     refs: []
     verified: true
+  - id: PIT-027
+    title: "load-balance over a node pool that contains dead nodes produces a high failure rate"
+    severity: high
+    category: proxy-node
+    affected: ["mihomo", "lan-clients"]
+    symptom: |
+      Proxied requests fail intermittently. A sequential probe of the same URL
+      through the proxy port produces an alternating pattern such as
+        204, 000, 204, 204, 000, 204, 204, 000
+      Measured failure rate was 3/8 (37.5%).
+      The same test against a url-test group was 0/10.
+    root_cause: |
+      `load-balance` with strategy round-robin dispatches each connection to the
+      next member of the proxy list. It does not consult health state, so with a
+      38-node airport pool in which many nodes are dead, roughly that proportion
+      of connections land on an unreachable node and fail.
+      Throughput benchmarking had shown several nodes returning 0 Mbps, but the
+      load-balance group was built from ALL nodes, so those dead entries stayed
+      in the rotation.
+    detection:
+      - "probe the proxy port repeatedly and count non-204 results"
+      - "print the group's member list and compare with your last per-node benchmark"
+      - "run the identical probe against a url-test group for comparison"
+    fix: |
+      Two options, in order of preference:
+        a) make a url-test group the primary selector. url-test only selects
+           among nodes that pass the health check, so dead nodes drop out
+           automatically:
+             - name: Auto
+               type: url-test
+               url: 'http://www.gstatic.com/generate_204'
+               interval: 300
+               tolerance: 100
+               lazy: false
+        b) keep load-balance for throughput, but build its `proxies` list from a
+           curated, confirmed-healthy subset instead of the full pool.
+      Remember the trade-off measured on this host:
+        load-balance round-robin  ~18.5 Mbps, 37% failure
+        url-test single node       ~3 Mbps,    0% failure
+      For interactive browsing reliability wins; for bulk transfer the
+      load-balance group is still useful when its members are healthy.
+    evidence: |
+      load-balance-RR: 3 failures in 8 attempts.
+      url-test Auto : 0 failures in 10 attempts, and it selected a node that
+      actually answered.
+    refs: []
+    verified: true
+
+  - id: PIT-028
+    title: "Changing the host port of an exposed service breaks every existing client bookmark"
+    severity: medium
+    category: services
+    affected: ["lan-clients", "homeassistant"]
+    symptom: |
+      After moving WSL to nat mode and exposing services on shifted host ports
+      (e.g. 8090 -> 18090), a phone keeps connecting to the ORIGINAL port.
+      The proxy log shows repeated failures such as:
+        dial DIRECT ... <phone-ip> --> <host-ip>:8123
+          error: dial tcp <host-ip>:8123 ... failed
+      The user reports "the phone does not work" while every server-side check
+      looks healthy.
+    root_cause: |
+      The client had the old port hardcoded (an app bookmark / a home-screen
+      shortcut / a device that stores the URL). Shifting the listen port solved
+      the server side but left the client pointing at a port that no longer
+      listens on the host.
+    detection:
+      - "look for repeated dial failures in the proxy log and note the DESTINATION port"
+      - "check whether that port has a listener on the host:
+         Get-NetTCPConnection -LocalPort <port> -State Listen"
+      - "check what the client actually stores, rather than assuming it uses discovery"
+    fix: |
+      Whenever it is free, bind the ORIGINAL port as well and forward it to the
+      same target, so existing clients keep working:
+        netsh interface portproxy add v4tov4 listenport=8123 listenaddress=0.0.0.0 connectport=8123 connectaddress=<wsl-ip>
+      Then add BOTH mappings to the periodic reconciler so a WSL restart cannot
+      drop them.
+      In nat mode the original port is normally free on the host, because the
+      service binds it inside the WSL namespace; the collision described in
+      PIT-011 only happens in mirrored mode.
+      Corollary: prefer keeping the original port when mapping, and only use a
+      shifted port when the original is genuinely unavailable.
+    evidence: |
+      Before: phone dialing <host-ip>:8123 -> dial failures, LAN 8123 -> 000.
+      After binding 8123 as well: LAN 8123 -> 200, and the same request through
+      the proxy -> 200.
+    refs: []
+    verified: true

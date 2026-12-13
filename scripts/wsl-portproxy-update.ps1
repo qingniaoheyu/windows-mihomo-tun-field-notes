@@ -29,7 +29,9 @@ $map = @(
   @{ listen = 18770; target = 8770 },   # 央视频
   @{ listen = 18095; target = 8095 },   # 浙江广电
   @{ listen = 2284;  target = 2283 },   # Immich
-  @{ listen = 18123; target = 8123 }    # HomeAssistant (host network mode)
+  @{ listen = 8123;  target = 8123 },   # HomeAssistant - keep the ORIGINAL port so
+                                        # existing client bookmarks keep working
+  @{ listen = 18123; target = 8123 }    # HomeAssistant - alternate port
 )
 # ====================================================================
 

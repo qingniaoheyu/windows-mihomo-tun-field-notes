@@ -304,6 +304,28 @@ entries:
     verified: true
     refs: []
 
+  - id: PIT-027
+    title: "load-balance over a node pool that contains dead nodes produces a high failure rate"
+    severity: high
+    category: proxy-node
+    affected: ["mihomo", "lan-clients"]
+    symptom: "roughly one in three proxied requests fails; a sequential loop over the proxy port yields an alternating 204/000 pattern"
+    root_cause: "round-robin dispatch does not consult health state, so it rotates onto unreachable nodes"
+    fix: "use a url-test group as the primary selector (it only selects nodes that pass health checks), or restrict load-balance to a curated healthy subset"
+    verified: true
+    refs: []
+
+  - id: PIT-028
+    title: "Changing the host port of an exposed service breaks every existing client bookmark"
+    severity: medium
+    category: services
+    affected: ["lan-clients", "homeassistant"]
+    symptom: "after the migration, a phone keeps dialing the old port and the proxy log shows repeated dial failures to the old port"
+    root_cause: "the service was moved to a new listen port without keeping the original one, and clients had it hardcoded"
+    fix: "bind the original port as well whenever it is free, and keep both mappings in the reconciler"
+    verified: true
+    refs: []
+
 # Lookup hints for agents.
 queries:
   - intent: "whole network lost internet after starting proxy"
@@ -322,6 +344,10 @@ queries:
     ids: ["PIT-018", "PIT-019", "PIT-020", "PIT-021"]
   - intent: "LAN devices cannot browse after enabling the proxy"
     ids: ["PIT-025", "PIT-003", "PIT-001"]
+  - intent: "proxied requests fail intermittently"
+    ids: ["PIT-027", "PIT-017"]
+  - intent: "a client keeps failing to reach a service on an old port"
+    ids: ["PIT-028", "PIT-026"]
   - intent: "container is running but the LAN cannot reach the service"
     ids: ["PIT-026", "PIT-011", "PIT-012"]
   - intent: "foreign sites go direct despite proxy rules"
