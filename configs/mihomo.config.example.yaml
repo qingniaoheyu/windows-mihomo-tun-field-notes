@@ -41,7 +41,12 @@ sniffer:
 dns:
   enable: true
   ipv6: false                       # !!! 关掉，避免解析到被污染的 IPv6
-  enhanced-mode: fake-ip
+  # !!! 必须用 redir-host，不要用 fake-ip。
+  # 原因：若同机还跑着 DNS 服务器（如 AdGuard Home），TUN 的 dns-hijack
+  # 会劫持该 DNS 服务器自己的上游查询；fake-ip 模式下这些查询会被回答成
+  # 198.18.x.x，DNS 服务器缓存后下发给所有局域网设备，导致"手机不配代理就上不了网"。
+  # redir-host 返回真实地址，局域网设备才能正常路由。
+  enhanced-mode: redir-host
   fake-ip-range: 198.18.0.1/16
   use-hosts: true
   respect-rules: true

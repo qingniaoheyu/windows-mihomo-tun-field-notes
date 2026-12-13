@@ -189,3 +189,70 @@ grep '<测试域名>' <log>      # 看 'match <rule> using <group>'
 局域网其他设备仍正常走 AdGuard。
 
 如果在意，可以把核心的 DNS 上游指向本机 AdGuard，或去掉 `dns-hijack`。
+
+## ⚠️ 最危险的一项：`enhanced-mode` 会影响整个局域网
+
+如果这台机器**同时**还跑着 DNS 服务器（AdGuard Home / Pi-hole / dnsmasq），
+那么 `fake-ip` 会**摧毁整个局域网的 DNS**。
+
+### 链路
+
+```
+局域网设备 → 本机 DNS(53) → 上游 223.5.5.5:53
+                                    ↑
+                          TUN 的 dns-hijack 在这里拦截
+                                    ↓
+                         fake-ip 模式回答 198.18.x.x
+                                    ↓
+                    本机 DNS 缓存 198.18.x.x 并下发给所有设备
+                                    ↓
+              设备尝试连接 198.18.x.x —— 该地址在它们的网络里不可路由
+                                    ↓
+                                  上不了网
+```
+
+### 实测对比
+
+| TUN 状态 | 本机 DNS 对 `www.baidu.com` 的回答 |
+|---|---|
+| 开启（fake-ip） | `198.18.0.12` ❌ |
+| 关闭 | `2409:8c20:...`（真实地址）✅ |
+| 重新开启 | `198.18.1.x` ❌ |
+
+**症状的迷惑性**：配了代理的设备看起来正常（代理自己解析域名），
+只有**没配代理的设备**上不了网 —— 很容易被误判成"设备问题"。
+
+### 修复
+
+```yaml
+dns:
+  enhanced-mode: redir-host     # 不要用 fake-ip
+```
+
+`redir-host` 下被劫持的查询会返回**真实地址**，本机 DNS 缓存后下发给设备，
+设备就能正常路由。
+
+**为什么域名分流不会失效**：配置里开了 `sniffer`（TLS/HTTP/QUIC），
+核心仍能从 SNI / Host 恢复域名，`DOMAIN-*` 规则照常工作。
+
+### 改完必须验证
+
+```powershell
+# 1) DNS 返回真实地址
+Resolve-DnsName www.baidu.com -Server <host-ip> -Type A
+
+# 2) 没有 fake 地址泄漏
+1..6 | ForEach-Object { Resolve-DnsName <domain> -Server <host-ip> }
+# 统计 198.18.* 的出现次数，必须为 0
+
+# 3) 代理仍可用
+curl.exe -s -o NUL -w '%{http_code}' -m 15 https://www.google.com/generate_204   # 204
+```
+
+### 另一个连带依赖要记住
+
+路由器的 DHCP 把 `dns1` 指到了这台机器的 DNS。所以：
+
+- **这台机器关机 / DNS 服务停止** → 局域网设备的首选 DNS 失效；
+- 如果路由器还配了 `dns2`（如 `223.5.5.5`），设备会回退，但**首次解析会变慢**；
+- 建议：`dns1` 指本机、`dns2` 填一个可靠的公共 DNS，作为兜底。

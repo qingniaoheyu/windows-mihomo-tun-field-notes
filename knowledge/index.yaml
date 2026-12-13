@@ -282,6 +282,16 @@ entries:
     fix: "do not pursue the gateway plan; keep forwarding disabled"
     verified: true
     refs: ["clash-verge-rev#819"]
+  - id: PIT-025
+    title: "DNS blocker running on the same host leaks fake-ip answers to the whole LAN"
+    severity: critical
+    category: dns
+    affected: ["mihomo-tun", "adguard-home", "lan-clients"]
+    symptom: "any LAN client using the host as DNS receives 198.18.x.x and cannot browse; devices with a configured proxy appear fine"
+    root_cause: "TUN dns-hijack captures the local resolver's own upstream queries, and fake-ip mode answers them with unreachable fake addresses which the resolver then caches and serves to every client"
+    fix: "switch enhanced-mode from fake-ip to redir-host (or keep fake-ip off the resolver path); verify the resolver returns routable addresses"
+    verified: true
+    refs: []
 
 # Lookup hints for agents.
 queries:
@@ -299,5 +309,7 @@ queries:
     ids: ["PIT-014", "PIT-015"]
   - intent: "proxy very slow compared to plan speed"
     ids: ["PIT-018", "PIT-019", "PIT-020", "PIT-021"]
+  - intent: "LAN devices cannot browse after enabling the proxy"
+    ids: ["PIT-025", "PIT-003", "PIT-001"]
   - intent: "foreign sites go direct despite proxy rules"
     ids: ["PIT-008"]

@@ -1,7 +1,7 @@
 # Windows 上 mihomo TUN + WSL 旁路由：实战踩坑全记录
 
 > 一台 Windows 11 小主机，想同时做到「全屋透明代理」「局域网服务可用」「AI 远程会话不断线」，
-> 结果踩了 20+ 个坑。这里把每个坑的**现象、根因、判定方法、修复方案、社区佐证**全部记录下来。
+> 结果踩了 25 个坑。这里把每个坑的**现象、根因、判定方法、修复方案、社区佐证**全部记录下来。
 >
 > 本库同时面向两类读者：
 > - **人类**：按 `docs/` 目录顺序读，每篇都有现象→根因→修复。
@@ -43,14 +43,14 @@
 - [10 · iOS 的 WiFi 代理为什么形同虚设](docs/10-ios-proxy.md)
 
 ### 可直接用的资产
-- [`knowledge/index.yaml`](knowledge/index.yaml) — 全部坑的机器可读索引（AI 入口）
+- [`knowledge/index.yaml`](knowledge/index.yaml) — 全部 25 个坑的机器可读索引（AI 入口）
 - [`knowledge/pitfalls.yaml`](knowledge/pitfalls.yaml) — 每个坑的结构化档案
 - [`configs/mihomo.config.example.yaml`](configs/mihomo.config.example.yaml) — 脱敏的可用配置
 - [`scripts/`](scripts/) — 测速、portproxy 自动更新、断网守护脚本
 
 ---
 
-## 五个最值钱的教训
+## 六个最值钱的教训
 
 ### 1. 规则顺序决定生死
 ```yaml
@@ -79,6 +79,13 @@ mirrored 模式会把物理网卡的 IP 转发打开，TUN 的出站流量被自
 ### 5. 代理只代理 TCP
 HTTP/SOCKS 代理不转发 UDP。YouTube 的 QUIC、WebRTC 打洞、游戏联机全部绕过代理直连。
 手机要完整翻墙必须装客户端跑 TUN，不能靠 WiFi 设置里的代理。
+
+
+### 6. 同机 DNS 服务器 + fake-ip = 整屋断网
+TUN 的 `dns-hijack: any:53` 会劫持**同机 DNS 服务器自己的上游查询**，
+`fake-ip` 模式把这些查询回答成 `198.18.x.x`，DNS 服务器缓存后下发给所有设备，
+于是**没配代理的设备全部上不了网**，而配了代理的看起来正常。
+改用 `enhanced-mode: redir-host` 即可（详见 [docs/04](docs/04-mihomo-config.md)）。
 
 ---
 

@@ -601,3 +601,60 @@ records:
     fix: "Do not pursue the gateway plan on Windows. Keep forwarding disabled and use per-device proxy settings."
     refs: ["https://github.com/clash-verge-rev/clash-verge-rev/issues/819"]
     verified: true
+  - id: PIT-025
+    title: "DNS blocker running on the same host leaks fake-ip answers to the whole LAN"
+    severity: critical
+    category: dns
+    affected: ["mihomo-tun", "adguard-home", "lan-clients"]
+    symptom: |
+      With the proxy running, every LAN client that uses the host as its DNS
+      server receives 198.18.x.x answers and therefore cannot browse anything:
+        198.18.x.x is unroutable from a client whose gateway is the router.
+      Clients that have a proxy configured in their WiFi settings appear fine,
+      because the proxy resolves the name itself, which hides the defect.
+      Stopping the proxy instantly makes the same query return a real address.
+    root_cause: |
+      Two components interact badly on the same host:
+        1. the TUN uses dns-hijack: any:53, which captures ALL port-53 traffic
+           originating from the host, including the local DNS blocker's own
+           upstream queries;
+        2. the DNS section runs enhanced-mode: fake-ip, so those hijacked
+           upstream queries are answered with synthetic 198.18.x.x addresses.
+      The blocker caches the synthetic answer and serves it to every LAN client.
+      Each client then tries to reach an address that has no route in its
+      network, so it fails before any TCP connection is attempted.
+    detection:
+      - "query the blocker from the host and inspect the answer:
+         Resolve-DnsName www.example.com -Server <host-ip>"
+      - "compare with the proxy stopped:
+         stop the service -> restart the blocker (to drop its cache) -> query again"
+      - "control result on this host:
+           proxy ON  -> 198.18.0.12   (fake, wrong)
+           proxy OFF -> 2409:8c20:... (real, correct)"
+      - "also confirm the client is not proxied: ask a phone without any proxy
+         setting to load a domestic site; failure indicates the DNS path, not the proxy"
+    fix: |
+      Do not let synthetic addresses reach the resolver. The smallest correct
+      change is to stop using fake-ip:
+        dns:
+          enhanced-mode: redir-host
+      With redir-host the hijacked queries are answered with real addresses, so
+      the blocker caches and serves routable answers.
+      Domain-based rules keep working because the sniffer is enabled
+      (sniffer.enable: true with TLS/HTTP/QUIC), which recovers the host name
+      from SNI/Host for routing decisions.
+      Alternative (more moving parts, not preferred): give the blocker a DoH/DoT
+      upstream on port 443 so its queries never traverse port 53, and make sure
+      the DoH host itself is in dns.fake-ip-filter so bootstrap succeeds.
+      After the change, re-verify:
+        - a fresh query through the blocker returns a routable address
+        - zero 198.18.x.x answers for ordinary domestic domains
+        - the host still reaches proxied sites
+        - LAN services still respond
+    evidence: |
+      Before the change, www.baidu.com through the local blocker returned
+      198.18.0.12 and 198.18.1.x. After switching to redir-host the same query
+      returned 36.152.44.93 (A) and real AAAA records, with zero fake answers
+      across six sampled domains, while the host kept reaching proxied sites.
+    refs: []
+    verified: true
