@@ -658,3 +658,45 @@ records:
       across six sampled domains, while the host kept reaching proxied sites.
     refs: []
     verified: true
+  - id: PIT-026
+    title: "A container running with host network mode is never auto-published, so it is missing from portproxy"
+    severity: medium
+    category: portproxy
+    affected: ["wsl2", "docker", "homeassistant"]
+    symptom: |
+      `docker ps` lists the container as Up but its PORTS column is empty.
+      The service answers inside WSL (curl 127.0.0.1:<port> -> 200) and from the
+      host when addressed by the WSL IP, yet the LAN gets 000 because no
+      portproxy rule covers that port.
+      Real occurrence: HomeAssistant was Up for hours, listening on
+      WSL 0.0.0.0:8123, and was completely unreachable from the LAN.
+    root_cause: |
+      With network_mode: host the container shares the WSL network namespace and
+      binds ports directly; docker never publishes them, so the port does not
+      appear in `docker ps` PORTS and is easy to miss when the portproxy map was
+      derived from container publishing rather than from the actual listener set.
+    detection:
+      - "docker ps --format '{{.Names}} | {{.Status}} | {{.Ports}}'   # empty PORTS is the tell"
+      - "docker inspect <c> --format '{{.HostConfig.NetworkMode}}'    # host"
+      - "ss -lntp | grep <port>                                       # inside WSL, bound by the app itself"
+      - "Test-NetConnection <wsl-ip> -Port <port>                     # True from the host"
+      - "curl http://<host-ip>:<port>/                                # 000 from the LAN => missing rule"
+    fix: |
+      Never assume "container is Up" means "LAN can reach it". After bringing up
+      any stack, diff the WSL listener set against the portproxy map:
+        ss -lntp | awk 'NR>1 {print $4}' | grep -oE '[0-9]+$' | sort -un
+        netsh interface portproxy show v4tov4
+      Then add the missing rule with a distinct listen port:
+        netsh interface portproxy add v4tov4 listenport=18123 listenaddress=0.0.0.0 connectport=8123 connectaddress=<wsl-ip>
+      and add the same mapping to the periodic reconciler so it survives a WSL
+      IP change.
+      Also note host-network containers may open extra dynamic ports (observed
+      21063 from the same PID, and 18554/18555 from an embedded go2rtc). Expose
+      only the ones the LAN genuinely needs.
+    evidence: |
+      Before the fix: docker ps `homeassistant | Up 2 hours |` (no ports),
+      host->WSL 8123 OPEN (200), LAN 8123 -> 000.
+      After adding 18123 -> 8123: LAN 18123 -> 200, and HA logs showed live
+      sensor POSTs returning 200 with CPU 0.13% / 473 MiB.
+    refs: []
+    verified: true

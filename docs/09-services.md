@@ -216,4 +216,53 @@ cannot resolve WSL IP (got: ), skip
 | 央视频 | `http://<host-ip>:18770/` |
 | 浙江广电 | `http://<host-ip>:18095/` |
 | Immich | `http://<host-ip>:2284/` |
+| HomeAssistant | `http://<host-ip>:18123/` |
 | AdGuard 面板 | `http://<host-ip>:3000/`（原生 Windows，无需转发） |
+
+## 补充：容易被漏掉的服务 —— HA 用 host 网络模式
+
+HomeAssistant 容器常常以 `network_mode: host` 运行（`docker ps` 的 PORTS 列是空的）。
+此时它**直接**在 WSL 上监听 8123，而不是通过 docker-proxy 发布端口。
+
+两个后果：
+
+1. 它不会自动出现在 portproxy 里 —— **必须手动加规则**，否则局域网打不开 HA；
+2. 它还会额外开一些动态端口。实测同一 PID 上了 `8123` 和 `21063`；
+   若装了摄像头相关集成（go2rtc），还会出现 `18554`(loopback) 与 `18555`(all)。
+
+识别方法：
+
+```powershell
+# 宿主机能连，局域网连不上 → 就是缺 portproxy
+Test-NetConnection <wsl-ip> -Port 8123      # True
+curl.exe -s -o NUL -w '%{http_code}' http://<host-ip>:8123/   # 000
+```
+
+再看是谁在监听，确认是 host 网络还是 docker 发布：
+
+```wsl
+docker inspect <container> --format '{{.HostConfig.NetworkMode}}'
+ss -lntp | grep -E ':(8123|18555)'
+```
+
+处理：
+
+```powershell
+netsh interface portproxy add v4tov4 listenport=18123 listenaddress=0.0.0.0 `
+  connectport=8123 connectaddress=<wsl-ip>
+```
+
+**不要**默认认为"容器在跑 = 局域网能访问"。本次就是这样漏掉 HA 的：
+`docker ps` 显示 `Up 2 hours`，但 PORTS 列为空，portproxy 里也没有 8123。
+
+### 性能数据（参考）
+
+HA 以 host 网络运行时的实测占用：
+
+| 指标 | 值 |
+|---|---|
+| CPU | 0.13% |
+| 内存 | 473 MiB / 5.79 GiB |
+
+同时它的日志在正常滚动（传感器状态 POST 返回 200），可用来确认"容器活着且在干活"，
+比只看 `Up` 状态可靠。

@@ -293,6 +293,17 @@ entries:
     verified: true
     refs: []
 
+  - id: PIT-026
+    title: "A container running with host network mode is never auto-published, so it is missing from portproxy"
+    severity: medium
+    category: portproxy
+    affected: ["wsl2", "docker", "homeassistant"]
+    symptom: "docker ps shows Up with an empty PORTS column; the service answers inside WSL and from the host via the WSL IP, but the LAN cannot reach it"
+    root_cause: "network_mode: host bypasses docker port publishing, so the port never appears in the host listener set that a portproxy map was built from"
+    fix: "audit WSL listeners against the portproxy map, then add an explicit rule (e.g. 18123 -> WSL:8123)"
+    verified: true
+    refs: []
+
 # Lookup hints for agents.
 queries:
   - intent: "whole network lost internet after starting proxy"
@@ -311,5 +322,7 @@ queries:
     ids: ["PIT-018", "PIT-019", "PIT-020", "PIT-021"]
   - intent: "LAN devices cannot browse after enabling the proxy"
     ids: ["PIT-025", "PIT-003", "PIT-001"]
+  - intent: "container is running but the LAN cannot reach the service"
+    ids: ["PIT-026", "PIT-011", "PIT-012"]
   - intent: "foreign sites go direct despite proxy rules"
     ids: ["PIT-008"]
