@@ -1,0 +1,210 @@
+# mihomo 配置骨架 —— 已在 Windows 11 + WSL2(nat) 环境验证
+# 所有敏感信息已替换为占位符。请按注释替换为你自己的值。
+#
+# 关键改动（相对默认配置）都用 !!! 标出，每一个都对应一个踩过的坑。
+
+mixed-port: 7892
+allow-lan: true
+bind-address: '*'
+mode: rule
+log-level: info
+external-controller: '127.0.0.1:9091'
+
+# !!! 性能：同一域名的多个 IP 并发连接，取最快
+tcp-concurrent: true
+# !!! 性能：统一延迟测速口径，减少抖动误判
+unified-delay: true
+# !!! 进程规则需要精确匹配时才打开（配合进程级直连规则）
+find-process-mode: strict
+
+profile:
+  store-selected: true      # 记住上次手动选择的节点
+  store-fake-ip: true
+
+# !!! 域名嗅探：修复"IP 直连时规则匹配不上"的情况
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - '+.push.apple.com'
+
+dns:
+  enable: true
+  ipv6: false                       # !!! 关掉，避免解析到被污染的 IPv6
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  use-hosts: true
+  respect-rules: true
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  nameserver: [223.5.5.5, 119.29.29.29]
+  proxy-server-nameserver: [223.5.5.5, 119.29.29.29]
+  direct-nameserver: [119.29.29.29, 223.5.5.5]
+  fake-ip-filter:
+    # !!! 代理节点域名必须解析成真实 IP，否则会去连 198.18.x.x 的假地址
+    - '+.<your-node-domain-suffix>'
+    # 本地/局域网
+    - '+.lan'
+    - '+.local'
+    - 'time.*.com'
+    - 'ntp.*.com'
+    # 局域网 DNS（若同机跑了 AdGuard）
+    - '<your-host-ip>'
+
+proxies:
+  # 示例节点：请用你自己的节点替换。注意保留 hostname，不要写成字面 IP。
+  - name: 'Node-A'
+    type: vless
+    server: node-a.<your-node-domain>
+    port: 443
+    uuid: '<uuid>'
+    udp: true
+    tls: true
+    servername: node-a.<your-node-domain>
+    flow: xtls-rprx-vision
+    skip-cert-verify: false
+    # client-fingerprint: chrome    # 如需指纹，写在这里（全局项已移除）
+
+  - name: 'Node-B'
+    type: vless
+    server: node-b.<your-node-domain>
+    port: 443
+    uuid: '<uuid>'
+    udp: true
+    tls: true
+    servername: node-b.<your-node-domain>
+
+proxy-groups:
+  # ------------------------------------------------------------------
+  # 主入口：规则里统一引用这个组名
+  # ------------------------------------------------------------------
+  - name: 'PROXY'
+    type: select
+    proxies: ['LB-RR', 'Auto', 'Failover', 'Node-A', 'Node-B']
+
+  # !!! 负载均衡：实测比单节点快约 6 倍（round-robin > sticky > hashing）
+  - name: 'LB-RR'
+    type: load-balance
+    strategy: round-robin
+    url: 'http://www.gstatic.com/generate_204'
+    interval: 300
+    lazy: false
+    proxies: ['Node-A', 'Node-B']
+
+  # !!! 自动选点：默认 interval 是 86400，必须缩短；tolerance 防抖
+  - name: 'Auto'
+    type: url-test
+    url: 'http://www.gstatic.com/generate_204'
+    interval: 300
+    tolerance: 100
+    lazy: false
+    timeout: 5000
+    proxies: ['Node-A', 'Node-B']
+
+  - name: 'Failover'
+    type: fallback
+    url: 'http://www.gstatic.com/generate_204'
+    interval: 300
+    proxies: ['Node-A', 'Node-B']
+
+rules:
+  # ==================================================================
+  # !!! 最重要的一节：进程级直连必须排在最前面
+  # 任何 DOMAIN-* 规则若排在 PROCESS-NAME 之前，都会抢走该应用的流量，
+  # 造成的症状是"某应用连不上/模型找不到/频繁重试"，极难排查。
+  # ==================================================================
+  - PROCESS-NAME,<yourapp>.exe,DIRECT
+  - PROCESS-NAME,<yourapp>,DIRECT
+
+  # !!! 该应用依赖的域名，显式直连（与上面双保险）
+  # 判断依据：这些域名解析到国内 IP，属于国内服务，绕道国外只会更慢
+  - DOMAIN-SUFFIX,<your-vendor>.com,DIRECT
+  - DOMAIN-SUFFIX,<your-vendor>svc.com,DIRECT
+  - DOMAIN-SUFFIX,<your-relay>.cn,DIRECT
+
+  # 本机代理核心自身、包管理器、SSH 等不应被代理
+  - PROCESS-NAME,mihomo.exe,DIRECT
+  - PROCESS-NAME,powershell.exe,DIRECT
+
+  # DNS 服务器直连（避免解析被绕进代理形成环路）
+  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve
+  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve
+  - IP-CIDR,114.114.114.114/32,DIRECT,no-resolve
+
+  # 局域网 / CGNAT（Tailscale）/ 组播：永远直连
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+
+  # ==================================================================
+  # !!! 境外站点：用显式规则，不要依赖 GEOSITE/GEOIP
+  # 因为 GeoSite 在服务重启时可能加载失败，届时相关规则会被静默跳过，
+  # 表现为"外国站点走了 DIRECT"。
+  # ==================================================================
+  - DOMAIN-SUFFIX,google.com,PROXY
+  - DOMAIN-SUFFIX,google.com.hk,PROXY
+  - DOMAIN-SUFFIX,googleapis.com,PROXY
+  - DOMAIN-SUFFIX,gstatic.com,PROXY
+  - DOMAIN-SUFFIX,googleusercontent.com,PROXY
+  - DOMAIN-KEYWORD,google,PROXY
+  - DOMAIN-SUFFIX,youtube.com,PROXY
+  - DOMAIN-SUFFIX,googlevideo.com,PROXY
+  - DOMAIN-SUFFIX,ytimg.com,PROXY
+  - DOMAIN-KEYWORD,youtube,PROXY
+  - DOMAIN-SUFFIX,github.com,PROXY
+  - DOMAIN-SUFFIX,githubusercontent.com,PROXY
+  - DOMAIN-KEYWORD,openai,PROXY
+  - DOMAIN-KEYWORD,anthropic,PROXY
+  - DOMAIN-KEYWORD,claude,PROXY
+  - DOMAIN-KEYWORD,telegram,PROXY
+  - DOMAIN-KEYWORD,twitter,PROXY
+  - DOMAIN-KEYWORD,facebook,PROXY
+  - DOMAIN-KEYWORD,instagram,PROXY
+  - DOMAIN-KEYWORD,netflix,PROXY
+  - DOMAIN-KEYWORD,spotify,PROXY
+  - DOMAIN-KEYWORD,reddit,PROXY
+  - DOMAIN-KEYWORD,wikipedia,PROXY
+  - DOMAIN-KEYWORD,cloudflare,PROXY
+  # 注意：不要在这里加 "DOMAIN-KEYWORD,<你的AI厂商名>,PROXY"！
+  # 国产 AI 服务的 API 在国内，加进去会让它变慢并频繁超时。
+
+  # 国内站点显式直连（同样不依赖 Geo 库）
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - DOMAIN-KEYWORD,-cn,DIRECT
+
+  # 兜底：其余走代理
+  - MATCH,PROXY
+
+tun:
+  enable: true
+  stack: gvisor                    # !!! 本机 system 栈不通，必须 gvisor
+  device: Mihomo
+  auto-route: true
+  auto-detect-interface: true
+  strict-route: false
+  disable-icmp-forwarding: true
+  mtu: 1400                        # !!! 默认 9000 会碎包
+  dns-hijack:
+    - any:53
+  # !!! 不要写 route-address；排除项保持极简，否则路由会碎片化
+  route-exclude-address:
+    - 192.168.0.0/16
+    - 100.64.0.0/10
+
+# GeoSite / GeoIP：本地化，避免启动时下载失败；但正确性应靠上面的显式规则
+geodata-mode: true
+geo-auto-update: false
+geox-url:
+  geoip: 'file:///<path>/geoip.metadb'
+  geosite: 'file:///<path>/GeoSite.dat'

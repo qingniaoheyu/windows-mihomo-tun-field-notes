@@ -1,0 +1,41 @@
+# windows-mihomo-tun-field-notes
+
+> Windows 11 + WSL2 + mihomo TUN 的实战踩坑知识库。24 个已验证的坑，含根因、判定命令、修复方案。
+
+## 给 AI Agent 的读取顺序
+
+1. `knowledge/index.yaml` — 紧凑索引 + `queries` 意图匹配表（**先读这个**）
+2. `knowledge/pitfalls.yaml` — 按 `id` 取完整记录
+3. `AGENTS.md` — 诊断顺序、判据速查、禁止事项
+4. `docs/0N-*.md` — 人类可读细节
+5. `configs/` `scripts/` — 可直接套用
+
+## 最重要的五条结论
+
+- `tun.stack` 必须是 `gvisor`（`system` 在本环境不通）
+- 物理网卡 IPv4/IPv6 Forwarding 必须都 Disabled（否则 TUN 自环断网）
+- Windows **不能**做全屋透明网关（开转发会禁用 TUN 网卡）——用 OpenWrt
+- WSL 必须 `networkingMode=nat`（mirrored 与 TUN 结构性冲突）
+- `PROCESS-NAME,...DIRECT` 必须排在所有 `DOMAIN-*` 规则之前
+
+## 判据速查
+
+| 观测 | 结论 |
+|---|---|
+| `reject loopback` > 0 | WSL 转发自环 |
+| TUN 网卡 Disabled 且路由 0 条 | 有人开了 IP Forwarding |
+| 日志字节增长 = 0 | 包未进核心（stack / geosite） |
+| 进程启动 2 秒后消失且无错误 | job object 回收，需 NSSM 服务化 |
+| 节点名乱码 / PUT 400 | PS 5.1 UTF-8 解码问题 |
+| 单域名 `match ... using` 不符预期 | 规则顺序问题 |
+
+## 结构
+
+```
+README.md          人读总览
+AGENTS.md          AI 操作手册
+knowledge/         机器可读（index.yaml + pitfalls.yaml）
+docs/              01..10 详解
+configs/           脱敏配置骨架
+scripts/           测速 / portproxy 更新 / 断网守护
+```

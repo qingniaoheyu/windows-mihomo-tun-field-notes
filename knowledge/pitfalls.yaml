@@ -1,0 +1,603 @@
+# Full pitfall records. One record per `id` referenced from knowledge/index.yaml.
+# Designed for both human reading and machine parsing. All fields are optional
+# except id/title/symptom/root_cause/fix/verified.
+
+schema_version: 1
+generated: "2026-12-13"
+
+records:
+
+  - id: PIT-001
+    title: "WSL mirrored mode + mihomo TUN causes egress self-reentry and total network blackout"
+    severity: critical
+    category: network-routing
+    affected: ["windows", "wsl2", "mihomo-tun"]
+    symptom: |
+      Immediately after enabling TUN with auto-route, all connectivity dies
+      (both domestic and foreign). mihomo log floods with lines like:
+        [TCP] dial DIRECT (match GeoMatch/cn) <host>:<port> --> x:y
+          error: reject loopback connection to: x:y
+      Counts observed in one run: 120, 371, 509 depending on mode.
+    root_cause: |
+      WSL mirrored networking turns on IPv4 forwarding on the physical NIC
+      (Get-NetIPInterface -InterfaceAlias <nic> shows Forwarding: Enabled,
+      PolicyStore empty, i.e. ActiveStore only). With forwarding on, mihomo's
+      own outbound sockets are routed back into its own TUN adapter, which the
+      core rejects as a loopback connection. Result: the TUN swallows traffic
+      that then has no way out.
+    detection:
+      - "Get-NetIPInterface -AddressFamily IPv4 | Select InterfaceAlias,Forwarding"
+      - "Get-HnsNetwork | Where Type -eq 'Mirrored'   # shows FSE Switch entries"
+      - "grep -c 'reject loopback' <mihomo log>"
+      - "control experiment: disable forwarding, keep everything else, retest"
+    fix: |
+      Set Forwarding to Disabled for BOTH address families on the physical NIC:
+        Set-NetIPInterface -InterfaceAlias '<nic>' -AddressFamily IPv4 -Forwarding Disabled -PolicyStore ActiveStore
+        Set-NetIPInterface -InterfaceAlias '<nic>' -AddressFamily IPv6 -Forwarding Disabled -PolicyStore ActiveStore
+      Verified: reject loopback count dropped from 371 to 0 and traffic recovered.
+      Long-term: move WSL to nat mode so it never touches host forwarding (PIT-010..013).
+    evidence: |
+      Disabling forwarding alone restored connectivity with no other change.
+      Confirmed by the closed-loop test in microsoft/WSL#41652 step 6/7.
+    refs:
+      - "https://github.com/Microsoft/WSL/issues/41652"
+      - "https://github.com/clash-verge-rev/clash-verge-rev/issues/8117"
+    verified: true
+
+  - id: PIT-002
+    title: "IPv6 forwarding is enabled separately; disabling only IPv4 leaves IPv6 self-loop"
+    severity: high
+    category: network-routing
+    affected: ["windows", "wsl2", "mihomo-tun"]
+    symptom: |
+      After fixing IPv4, IPv4 loopback errors are gone but the log now shows
+      IPv6 self-reentry, e.g.:
+        [UDP] dial DIRECT <host>:x(mihomo.exe) --> [240e:...]:y
+          error: reject loopback connection
+      Total still broken.
+    root_cause: |
+      Forwarding is per address family. mirrored mode enables both. Disabling
+      only IPv4 leaves the IPv6 path self-reentrant.
+    detection:
+      - "Get-NetIPInterface -AddressFamily IPv6 | Select InterfaceAlias,Forwarding"
+      - "classify log lines: those containing a bracketed [xxxx: IPv6 literal are IPv6"
+    fix: |
+      Disable Forwarding for IPv6 as well. If IPv6 is not needed at all,
+      also consider disabling IPv6 on the TUN side by keeping tun route
+      exclusions for fc00::/7 and fe80::/10 (or by not advertising IPv6).
+    evidence: "After disabling IPv6 forwarding the IPv6 reject-loopback count went to 0."
+    refs: []
+    verified: true
+
+  - id: PIT-003
+    title: "Enabling IP forwarding for LAN gateway disables the TUN adapter and empties its routes"
+    severity: critical
+    category: network-routing
+    affected: ["windows", "mihomo-tun"]
+    symptom: |
+      The moment forwarding is enabled to let other LAN devices route through
+      this host, the TUN adapter flips to Status=Disabled and the route table
+      loses every NextHop 198.18.0.2 entry (count 24 -> 0). Domestic traffic
+      still works; proxied traffic dies.
+    root_cause: |
+      Windows ICS and the Wintun adapter are mutually exclusive in practice.
+      Enabling forwarding makes Windows tear down / disable the TUN device.
+      This is a platform limitation, not a configuration mistake.
+    detection:
+      - "Get-NetAdapter -Name '<tun device>' | Select Status"
+      - "Get-NetRoute -AddressFamily IPv4 | Where NextHop -eq '<tun gateway>'  # count"
+      - "compare with forwarding disabled"
+    fix: |
+      There is no fix on Windows. Choose one:
+        a) keep forwarding disabled and accept that other devices need a
+           manual proxy setting (mixed-port + allow-lan), or
+        b) move the gateway role to OpenWrt / a dedicated soft router.
+      An ICS enable/disable toggle (clash-verge-rev#819 workaround) only clears
+      the self-loop transiently; forwarding still disables the adapter later.
+    evidence: |
+      Tested repeatedly: forwarding Enabled -> TUN Status=Disabled, routes 0.
+      After `nssm restart`, routes came back only once forwarding was off again.
+    refs:
+      - "https://github.com/clash-verge-rev/clash-verge-rev/issues/819"
+    verified: true
+
+  - id: PIT-004
+    title: "Process is reaped by the parent job object roughly two seconds after launch"
+    severity: high
+    category: process-lifecycle
+    affected: ["windows", "mihomo"]
+    symptom: |
+      The core starts, prints a normal startup log, and disappears. No panic, no
+      error, no crash dump, nothing in the Application event log. Whether
+      launched by Start-Process, a scheduled task, or WMI Win32_Process.Create,
+      the result is the same when the launching call returns.
+    root_cause: |
+      Child processes inherit the launcher's job object. When the launching
+      operation completes, the job is terminated and takes the tree with it.
+      This is why "it works for two seconds then stops".
+    detection:
+      - "Get-Process <core> -EA SilentlyContinue   # empty right after launch"
+      - "check the log: it ends mid-startup with no error line"
+      - "Get-WinEvent Application: no Application Error / WER entry"
+    fix: |
+      Install the core as a real Windows service with NSSM:
+        nssm install <svc> "<path to core.exe>" "<args>"
+        nssm set <svc> Start SERVICE_AUTO_START
+        nssm set <svc> AppExit Default Restart
+        nssm set <svc> AppRestartDelay 3000
+        nssm set <svc> AppStdout <log>; nssm set <svc> AppStderr <errlog>
+        sc start <svc>
+      The SCM owns the process, so no parent tree can reap it.
+      A native `sc create` fails with 1053 because the core is not a service
+      binary (it does not call StartServiceCtrlDispatcher); a wrapper is required.
+    evidence: "After switching to NSSM the process survived indefinitely and auto-restarted on exit."
+    refs: []
+    verified: true
+
+  - id: PIT-005
+    title: "TUN traffic never reaches the core when tun.stack is system on this host"
+    severity: high
+    category: mihomo-config
+    affected: ["windows", "mihomo-tun"]
+    symptom: |
+      Routes look perfect: 24 aggregated entries with NextHop pointing at the
+      TUN gateway, Find-NetRoute confirms the TUN adapter is chosen, the TUN
+      device is Up. Yet the mihomo log grows by 0 bytes when traffic is sent,
+      and nothing works except the plain proxy port.
+    root_cause: |
+      With stack: system the Windows TUN read/write path did not deliver packets
+      to the core in this environment (Hyper-V + WSL + Tailscale present).
+    detection:
+      - "send traffic, then measure log file growth (bytes) instead of only reading the tail"
+      - "grep the log for any [TCP]/[UDP] line about the destination; none means the packet never arrived"
+    fix: "Set tun.stack: gvisor. This was the single change that made TUN functional here."
+    evidence: "With gvisor, the same config immediately produced log lines and domestic traffic returned 200."
+    refs: []
+    verified: true
+
+  - id: PIT-006
+    title: "Hardcoding a node server IP breaks when the airport rotates its DNS"
+    severity: high
+    category: proxy-node
+    affected: ["mihomo", "airport"]
+    symptom: |
+      Every node fails with:
+        dial tcp <ip>:<port>: i/o timeout
+      even though the exact same config worked minutes earlier. TCP probes to
+      that IP:port also fail while the domain resolves fine to a different IP.
+    root_cause: |
+      The airport publishes node hostnames that resolve to rotating CDN
+      addresses (observed change: A.B.C.D -> E.F.G.H). Any IP baked into the
+      config becomes stale.
+    detection:
+      - "Resolve-DnsName <node domain> -Server <public dns>   # compare with the IP in config"
+      - "Test-NetConnection <old ip> -Port <port>             # fails"
+      - "Test-NetConnection <domain> -Port <port>             # succeeds"
+    fix: |
+      Never replace hostnames with literal IPs. Keep the hostname and make sure
+      it is NOT turned into a fake-ip:
+        dns:
+          fake-ip-filter:
+            - '+.<node-domain-suffix>'
+      This guarantees the proxy resolves the node through a real DNS query every
+      time and follows the rotation automatically.
+    evidence: |
+      Symptom appeared only after an earlier attempt replaced the hostname with a
+      resolved IP to dodge a DNS loop. Reverting to the hostname + fake-ip-filter
+      fixed it permanently.
+    refs: []
+    verified: true
+
+  - id: PIT-007
+    title: "A DOMAIN-KEYWORD rule above PROCESS-NAME hijacks a domestic API into a slow foreign proxy"
+    severity: critical
+    category: rule-ordering
+    affected: ["mihomo", "dsh"]
+    symptom: |
+      With the proxy enabled, a desktop AI client reports "model not found",
+      disconnects and retries constantly. The mihomo log shows:
+        [TCP] ... --> api.deepseek.com:443 match DomainKeyword(deepseek) using <proxy group>
+      while other client domains correctly show:
+        [TCP] ... (MyApp.exe) --> www.example.cn:443 match ProcessName(MyApp.exe) using DIRECT
+    root_cause: |
+      Rules are evaluated top-down and the first match wins. A
+      `DOMAIN-KEYWORD,<vendor>,<proxy>` line was inserted near the top of the
+      rules list, above the `PROCESS-NAME,<app>.exe,DIRECT` protection rule.
+      The API host is a domestic CDN endpoint (observed resolving to China
+      Mobile / Tencent EdgeOne addresses), so sending it abroad is both slow and
+      fragile.
+    detection:
+      - "curl -w '%{time_total}' https://api.deepseek.com/            # direct baseline ~0.09s"
+      - "curl -x http://127.0.0.1:<port> -w '%{time_total}' https://api.deepseek.com/   # ~1.29s"
+      - "grep '<api host>' <mihomo log>                                # look at 'match ... using ...'"
+      - "print the first N rules and check whether any DOMAIN-* rule precedes PROCESS-NAME"
+    fix: |
+      Put process rules first, and add explicit DIRECT rules for the vendor
+      domains before any keyword rules:
+        rules:
+          - PROCESS-NAME,<app>.exe,DIRECT
+          - PROCESS-NAME,<app>,DIRECT
+          - DOMAIN-SUFFIX,<vendor>.com,DIRECT
+          - DOMAIN-SUFFIX,<vendor>svc.com,DIRECT
+          - DOMAIN-SUFFIX,<telemetry-domain>,DIRECT
+          # ... only then the proxy keyword rules
+      Delete the offending DOMAIN-KEYWORD rule. Measured result: api latency
+      went from 1.29s back to 0.09s and the disconnects stopped.
+    evidence: |
+      Direct vs proxied latency difference of 14x on a domestic endpoint, plus
+      log lines proving DomainKeyword won over ProcessName.
+    refs: []
+    verified: true
+
+  - id: PIT-008
+    title: "GeoSite data not loaded -> GEOSITE/GEOIP rules silently fall through to MATCH fallback"
+    severity: high
+    category: mihomo-config
+    affected: ["mihomo"]
+    symptom: |
+      Foreign domains that should be proxied produce:
+        ... doesn't match any rule using DIRECT
+      and end up blocked/slow, while a hand-written DOMAIN-SUFFIX rule for the
+      same domain works. The startup log does not contain the usual
+      "Finished initial GeoSite rule CN => DIRECT, records: N" line.
+    root_cause: |
+      Without a configured geox-url the core tries to fetch GeoSite on startup.
+      When the proxy is not yet usable the download fails, so GEOSITE/GEOIP
+      rules cannot be compiled and are skipped; matching then reaches the
+      fallback (or an earlier DIRECT rule).
+    detection:
+      - "grep 'Finished initial GeoSite' <log>   # absent after a restart"
+      - "grep 'Geodata Loader mode' <log>        # present, but no rule-load line"
+      - "compare a hand-written DOMAIN-SUFFIX hit vs a GEOSITE-dependent domain"
+    fix: |
+      Two-part fix:
+        1) ship GeoSite.dat and geoip.metadb next to the config and point
+           geox-url at them via file:// URLs, with geo-auto-update: false;
+        2) more importantly, make correctness independent of the geo database by
+           adding explicit DOMAIN-SUFFIX / DOMAIN-KEYWORD rules for the sites you
+           actually need.
+      Note: in testing, (1) alone did not reliably restore rule loading.
+    evidence: "Hand-written DOMAIN-KEYWORD rules restored correct routing while GEOSITE-based rules still silently missed."
+    refs: []
+    verified: true
+
+  - id: PIT-009
+    title: "Over-specifying route-address / route-exclude-address fragments routes and breaks traffic"
+    severity: medium
+    category: mihomo-config
+    affected: ["mihomo-tun"]
+    symptom: |
+      With a long route-exclude-address list the injected route count grew from
+      24 to 38, only part of the address space was captured, and connectivity
+      became intermittent. In one variant the aggregation emitted only
+      0.0.0.0/5 instead of the full pair 0.0.0.0/1 + 128.0.0.0/1.
+    root_cause: |
+      Each exclusion splits the address space into more prefixes; the resulting
+      set can be incomplete or unstable, and traffic that should be proxied may
+      be left on the physical interface (or vice versa).
+    detection:
+      - "Get-NetRoute -AddressFamily IPv4 | Where NextHop -eq '<tun gw>' | Measure   # expect a stable count"
+      - "Get-NetRoute ... | Select DestinationPrefix | Sort                  # look for missing halves"
+      - "Find-NetRoute -RemoteIPAddress <public ip>                          # which interface wins"
+    fix: |
+      Keep it minimal. Working set:
+        tun:
+          auto-route: true
+          auto-detect-interface: true
+          route-exclude-address:
+            - 192.168.0.0/16
+            - 100.64.0.0/10
+      Do not set a custom route-address; let auto-route emit the standard
+      0.0.0.0/1 + 128.0.0.0/1 pair. Verify the count returns to 24.
+    evidence: "Restoring the minimal exclusion set brought the route count back to 24 and connectivity returned."
+    refs: []
+    verified: true
+
+  - id: PIT-010
+    title: "In WSL nat mode, services started before the mode switch hold stale sockets"
+    severity: high
+    category: wsl-networking
+    affected: ["wsl2", "systemd"]
+    symptom: |
+      After switching networkingMode to nat, Windows can ping the WSL address
+      but every TCP connect to the service ports fails. Curling the same port
+      from inside WSL returns 200. A brand-new listener started after the switch
+      IS reachable from Windows.
+    root_cause: |
+      The long-running units still hold sockets bound under the previous
+      mirrored namespace. Their listeners look present in `ss` but are not
+      reachable from the host side.
+    detection:
+      - "Test-NetConnection <wsl ip> -Port <svc port>          # host side: fails"
+      - "wsl ... 'curl -sS -o /dev/null -w %{http_code} http://127.0.0.1:<port>/'  # inside: 200"
+      - "start a throwaway listener in WSL and test it from the host; if reachable, sockets are stale"
+    fix: "Restart the affected units after the mode switch: systemctl restart <units> (and docker if containers publish ports)."
+    evidence: "Restarting the units immediately changed host-side results from FAIL to OPEN on 8090/8095/8770."
+    refs: []
+    verified: true
+
+  - id: PIT-011
+    title: "portproxy cannot listen on a port WSL already binds on 0.0.0.0"
+    severity: medium
+    category: portproxy
+    affected: ["windows", "wsl2"]
+    symptom: |
+      The portproxy rule is present, yet connecting to the host port is refused.
+      netstat shows the WSL service already listening on that same port.
+    root_cause: |
+      In mirrored mode the WSL listener and the host listener occupy the same
+      address space, so the portproxy cannot bind the port it was told to listen
+      on.
+    detection:
+      - "netstat -ano | findstr :<port>       # who owns the listener"
+      - "netsh interface portproxy show all"
+    fix: "Decouple the ports: listen on a free host port and forward to the service port (e.g. 18090 -> WSL:8090)."
+    evidence: "Same-port rules failed; moving to 18090/18770/18095/2284 made every service reachable."
+    refs: []
+    verified: true
+
+  - id: PIT-012
+    title: "A service bound to 127.0.0.1 inside WSL is unreachable through portproxy"
+    severity: medium
+    category: portproxy
+    affected: ["wsl2", "docker"]
+    symptom: |
+      portproxy to <wsl ip>:<port> fails, while `curl 127.0.0.1:<port>` inside
+      WSL returns 200. `ss -lntp` shows the listener bound to 127.0.0.1 only.
+    root_cause: |
+      The container published on loopback inside the WSL namespace, so nothing
+      is bound on the WSL-visible address the host forwards to.
+    detection:
+      - "wsl ... 'ss -lntp | grep <port>'      # note the bound address"
+      - "docker port <container>"
+    fix: |
+      Publish on all interfaces inside WSL by changing the compose mapping
+        '127.0.0.1:<port>:<port>'  ->  '<port>:<port>'
+      In NAT mode 0.0.0.0 inside the WSL namespace is only reachable from the
+      host, which is acceptable. Recreate just that service.
+    evidence: "After rebinding to 0.0.0.0 the portproxy target became reachable and returned 200."
+    refs: []
+    verified: true
+
+  - id: PIT-013
+    title: "WSL nat IP changes on every restart, so static portproxy rules rot"
+    severity: medium
+    category: portproxy
+    affected: ["windows", "wsl2"]
+    symptom: "Everything works, then after a WSL restart the published services stop responding although the units are running."
+    root_cause: "NAT hands out a fresh 172.x address per boot; the portproxy connectaddress still points at the old one."
+    detection:
+      - "wsl ... 'ip -4 -br addr show eth0'    # current address"
+      - "netsh interface portproxy show all     # compare connectaddress"
+    fix: |
+      Run a reconciler: resolve the current WSL IP, compare with the rules, and
+      rewrite only when it drifts. Register it as a scheduled task that runs at
+      startup and every minute. Note: it must run as the interactive user, not
+      SYSTEM, because SYSTEM cannot execute wsl.exe.
+    evidence: "A SYSTEM-run task logged 'cannot resolve WSL IP (got: )'; switching the principal to the interactive admin user fixed it."
+    refs: ["scripts/wsl-portproxy-update.ps1"]
+    verified: true
+
+  - id: PIT-014
+    title: "PowerShell 5.1 mis-decodes UTF-8 JSON from the mihomo API, mangling node names"
+    severity: high
+    category: encoding
+    affected: ["windows", "powershell", "mihomo-api"]
+    symptom: |
+      Node names read back as mojibake (CJK/emoji corrupted). Any subsequent
+      PUT /proxies/<group> with such a name returns:
+        400 Bad Request
+    root_cause: |
+      Invoke-RestMethod / Invoke-WebRequest decode the response body using the
+      wrong code page in Windows PowerShell 5.1, so UTF-8 bytes become garbage
+      before the name is used.
+    detection:
+      - "print the first node name and compare with the config file text"
+      - "PUT a node name and inspect the HTTP status"
+    fix: |
+      Fetch JSON with curl.exe and let the regular pipeline decode it:
+        $raw = & curl.exe -s "$api/proxies" | Out-String
+        $j = $raw | ConvertFrom-Json
+      Send request bodies from a UTF-8 file to preserve bytes:
+        [IO.File]::WriteAllText($bodyFile, (@{name=$n} | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        curl.exe -s -X PUT -H 'Content-Type: application/json' --data-binary "@$bodyFile" "$api/proxies/$group"
+    evidence: "Node names became correct and PUT returned success once curl carried the bytes."
+    refs: []
+    verified: true
+
+  - id: PIT-015
+    title: "Non-ASCII characters in a .ps1 break parsing under Windows PowerShell 5.1"
+    severity: medium
+    category: encoding
+    affected: ["windows", "powershell"]
+    symptom: "The parser reports unexpected-token / missing-terminator errors on lines that are valid PowerShell."
+    root_cause: "A BOM-less UTF-8 script is read as ANSI; multibyte literals corrupt the token stream."
+    detection:
+      - "count bytes > 0x7F in the file: (Get-Content -Raw $p).ToCharArray() or [IO.File]::ReadAllBytes"
+      - "PSParser::Tokenize and inspect the reported line numbers"
+    fix: |
+      Write automation scripts in pure ASCII. Express CJK literals with explicit
+      code points, e.g.
+        $nic = ([char]0x4EE5 + [char]0x592A + [char]0x7F51 + ' 2')
+      Give scripts a .ps1 extension so they run as files rather than as
+      injected command text.
+    evidence: "Rewriting to ASCII removed all parse errors; the same script then ran cleanly."
+    refs: []
+    verified: true
+
+  - id: PIT-016
+    title: "global-client-fingerprint was removed in mihomo 1.19.34"
+    severity: low
+    category: mihomo-config
+    affected: ["mihomo"]
+    symptom: "Config test prints: The `global-client-fingerprint` configuration is removed, please set `client-fingerprint` directly on the proxy instead"
+    root_cause: "Upstream removed the global key."
+    fix: "Delete the global key; set client-fingerprint per proxy if you need it."
+    refs: []
+    verified: true
+
+  - id: PIT-017
+    title: "mihomo url-test / fallback groups do not reliably fail over"
+    severity: medium
+    category: proxy-node
+    affected: ["mihomo"]
+    symptom: "The active node is dead but the group keeps reporting it; switching only happens after the health-check interval, or never."
+    root_cause: "Known upstream defects in group health-check / switching logic."
+    detection:
+      - "query /proxies and look at the group's now field while a curl through the port fails"
+      - "compare with per-node delay results: /group/<name>/delay"
+    fix: |
+      Treat url-test as a hint, not a guarantee:
+        - shorten interval (e.g. 300) and set tolerance to avoid flap;
+        - set lazy: false so startup measures immediately;
+        - run an external throughput benchmark on a schedule that switches the
+          selector to the genuinely fastest node and verifies afterwards.
+    evidence: "Observed a group holding a dead node while other nodes answered 204."
+    refs:
+      - "https://github.com/MetaCubeX/mihomo/issues/1758"
+      - "https://github.com/MetaCubeX/mihomo/issues/2191"
+      - "https://github.com/MetaCubeX/mihomo/issues/3508"
+    verified: true
+
+  - id: PIT-018
+    title: "A single airport node is far slower than the sum of many nodes"
+    severity: medium
+    category: proxy-node
+    affected: ["mihomo", "airport"]
+    symptom: |
+      Per-node throughput measured ~0.3-3 Mbps across 38 nodes, while a
+      load-balance group with 8 parallel streams reached ~18.5 Mbps.
+    root_cause: "Each node is shared by many users; per-node bandwidth is capped."
+    detection:
+      - "benchmark nodes one by one: measure bytes actually downloaded, not just %{speed_download}"
+      - "then benchmark a load-balance group with parallel streams"
+    fix: |
+      Add a load-balance group over all nodes:
+        - name: LB-RR
+          type: load-balance
+          strategy: round-robin
+          url: 'http://www.gstatic.com/generate_204'
+          interval: 300
+          lazy: false
+          proxies: [ ...all nodes... ]
+      Measured strategies on this host: round-robin 15.5-18.5 Mbps >
+      sticky-sessions 8.2 > consistent-hashing 7.9.
+      Caveat: round-robin spreads segments of one stream across nodes, which can
+      cause frequent egress IP changes; use sticky-sessions if a site complains.
+    refs: []
+    verified: true
+
+  - id: PIT-019
+    title: "ISP throttles a single TCP connection well below the plan speed"
+    severity: medium
+    category: bandwidth
+    affected: ["windows", "isp"]
+    symptom: |
+      On a 300 Mbps plan: 1 stream ~23 Mbps, 2 ~44, 4 ~88, 8 ~172 Mbps.
+      Every connection is individually capped at about 22 Mbps.
+    root_cause: "Per-flow policing at the ISP (or a device upstream)."
+    detection:
+      - "measure with 1/2/4/8 parallel curl streams against a fast domestic CDN"
+      - "confirm it is not the machine: check Get-NetQosPolicy (count 0) and router QoS status"
+    fix: |
+      Nothing local fixes a per-flow cap. Use multi-stream transfers
+      (download managers, segmented video, parallel HTTP). A proxy cannot raise a
+      single-stream ceiling.
+    evidence: "QoS on the host was empty and router QoS was off, yet per-flow cap persisted."
+    refs: []
+    verified: true
+
+  - id: PIT-020
+    title: "HTTP proxy carries only TCP, so UDP (QUIC, WebRTC, games) is never proxied"
+    severity: high
+    category: client-config
+    affected: ["phone", "client"]
+    symptom: |
+      A phone configured with the host's HTTP proxy can open web YouTube, but the
+      YouTube app and WebRTC-based remote sessions fail or degrade. The core log
+      shows the phone's TCP flows only; UDP count from that device is zero.
+    root_cause: "HTTP CONNECT cannot tunnel UDP. The client never sends UDP to the proxy port."
+    detection:
+      - "count log lines by device IP and protocol: [TCP] vs [UDP]"
+      - "if UDP = 0 for that device, the proxy is not the path for its UDP traffic"
+      - "also check whether the port is mixed (http+socks); socks5 UDP ASSOCIATE still needs client support"
+    fix: |
+      Install a native client with TUN on the device. A WiFi proxy field cannot
+      solve UDP. This is a protocol limitation, not a configuration error.
+    refs: []
+    verified: true
+
+  - id: PIT-021
+    title: "iOS WiFi HTTP proxy is bypassed by many apps and by encrypted DNS"
+    severity: medium
+    category: client-config
+    affected: ["ios"]
+    symptom: |
+      iPhone feels very slow while two Android phones on the same proxy are
+      fine. The log shows the iPhone's TCP flows hitting domestic DoH endpoints
+      (doh.*, dns.alidns.com) and repeated DNS resolution failures for some
+      domains.
+    root_cause: |
+      iOS applies the WiFi HTTP proxy selectively, and its encrypted DNS escapes
+      the proxy path entirely, so resolution and connectivity behave
+      inconsistently.
+    detection:
+      - "group log lines by device IP and by destination; look for DoH hosts"
+      - "count resolution failures for that device"
+    fix: "Use a rule-based client app on iOS instead of the WiFi proxy field."
+    refs: []
+    verified: true
+
+  - id: PIT-022
+    title: "dns-hijack any:53 makes the host bypass a local DNS blocker"
+    severity: low
+    category: mihomo-config
+    affected: ["mihomo", "adguard-home"]
+    symptom: |
+      On the host, an ad domain resolves to a fake-ip (198.18.x.x) instead of the
+      blocked 0.0.0.0 answer, while LAN clients behind the blocker are still
+      filtered correctly.
+    root_cause: "The TUN hijacks port 53 before the local resolver is consulted."
+    fix: |
+      Accept the trade-off, or point the core's DNS upstream at the local
+      resolver, or drop dns-hijack if the local blocker already serves the LAN.
+    refs: []
+    verified: true
+
+  - id: PIT-023
+    title: "Virtual adapters from Hyper-V / WSL / Tailscale / Docker confuse TUN interface auto-detection"
+    severity: medium
+    category: network-routing
+    affected: ["windows", "mihomo-tun"]
+    symptom: |
+      The log churns with 'default interface changed by monitor, => <name>', and
+      the TUN occasionally binds a virtual adapter instead of the physical
+      uplink.
+    root_cause: "Many virtual interfaces with competing default routes."
+    detection:
+      - "Get-NetAdapter | Select Name,ifIndex,Status,InterfaceDescription"
+      - "grep 'default interface changed' <log>"
+      - "Get-NetRoute -DestinationPrefix 0.0.0.0/0 (compare metrics)"
+    fix: |
+      Keep auto-detect-interface: true but exclude CGNAT (100.64.0.0/10, covers
+      Tailscale) and private LAN from TUN routes, then confirm from the log which
+      adapter was selected.
+    refs: []
+    verified: true
+
+  - id: PIT-024
+    title: "An ICS toggle only clears the self-loop transiently; forwarding still breaks TUN later"
+    severity: high
+    category: network-routing
+    affected: ["windows", "mihomo-tun"]
+    symptom: |
+      After applying an ICS enable/disable toggle, reject-loopback disappears and
+      domestic traffic returns for a short window; then enabling forwarding again
+      disables the TUN adapter and proxied traffic dies.
+    root_cause: "The workaround resets state briefly; the forwarding/TUN mutual exclusion is unchanged."
+    detection:
+      - "check reject loopback count immediately after the toggle, then again after enabling forwarding"
+      - "watch the TUN adapter Status and route count"
+    fix: "Do not pursue the gateway plan on Windows. Keep forwarding disabled and use per-device proxy settings."
+    refs: ["https://github.com/clash-verge-rev/clash-verge-rev/issues/819"]
+    verified: true
