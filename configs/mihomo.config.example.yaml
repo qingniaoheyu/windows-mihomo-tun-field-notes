@@ -212,7 +212,6 @@ tun:
 # 直接把 GeoIP.dat / GeoSite.dat 放在工作目录即可，这里不要写 geox-url。
 geodata-mode: true
 geo-auto-update: false
-  geosite: 'file:///<path>/GeoSite.dat'
 # ==================================================================
 # !!! 缩进警告（踩过的最贵的一次）
 # rules 列表里所有条目必须使用【同一个】缩进宽度。
