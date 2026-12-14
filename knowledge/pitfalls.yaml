@@ -788,3 +788,99 @@ records:
       the proxy -> 200.
     refs: []
     verified: true
+  - id: PIT-029
+    title: "WSL instance is repeatedly terminated, restarting systemd and Docker, so every container restarts and HA returns 502"
+    severity: critical
+    category: wsl-networking
+    affected: ["wsl2", "docker", "homeassistant"]
+    symptom: |
+      Two different observations that look unrelated:
+        * every container reports "Up N seconds" with N resetting every couple
+          of minutes (all containers at once, not just one);
+        * a service that needs 60-120 s to boot never remains reachable: a client
+          gets 502 from the proxy, or 000 from the LAN.
+      Critically, `uptime` inside WSL keeps increasing (11+ hours), so it does NOT
+      look like the VM rebooted. That is the trap.
+    root_cause: |
+      The distro instance is being terminated and restarted underneath: the
+      journal shows
+        Reached target shutdown.target - Shutdown
+        ... systemd-logind: The system will power off now!
+        (later) Starting systemd-logind.service
+      despite vmIdleTimeout=-1 in .wslconfig.
+      Each termination stops Docker; when the instance comes back, Docker
+      restarts and recreates every container. A service still in its boot phase
+      is killed mid-startup, so it can never bind its port for long.
+      `uptime` is not reset because the VM kernel keeps running; only the
+      userland systemd session cycles.
+    detection:
+      - "look for repeated shutdown in the journal:
+         sudo journalctl --since '-10min' | grep -c 'Reached target shutdown.target'"
+      - "watch docker's start time versus the container start times:
+         systemctl show docker -p ActiveEnterTimestamp --value"
+      - "sample container identity over 60 s: a changing StartedAt while the
+         container ID stays the same means the runtime was bounced, not the app"
+      - "confirm uptime keeps growing, which rules out a real VM reboot"
+    fix: |
+      Pin the instance with a persistent client process so it is never treated as
+      idle. Example Windows scheduled task (interactive user; SYSTEM cannot run
+      wsl.exe):
+        Executable : C:\Windows\System32\wsl.exe
+        Arguments  : -d <distro> -u root -e sleep infinity
+        Triggers   : AtLogOn and AtStartup
+        Settings   : ExecutionTimeLimit = 0 (unlimited), restart on failure
+      After that:
+        shutdown.target count over the following minutes = 0
+        containers stayed up for minutes instead of seconds
+        the flapping service became reachable on every probe (0 failures in 6)
+    evidence: |
+      Before: shutdown.target recurred every few minutes; ALL containers at
+      "Up 1-2 seconds"; HA answered once then 000 for the next five probes.
+      After pinning: 0 shutdown events in 100 s; containers up 4+ minutes;
+      HA answered 200 on 6/6 probes at 20 s intervals.
+    refs: []
+    verified: true
+
+  - id: PIT-030
+    title: "A health-check guard that treats created/starting as failure creates an infinite restart loop"
+    severity: high
+    category: process-lifecycle
+    affected: ["docker", "homeassistant"]
+    symptom: |
+      The guard log repeats every tick:
+        repair <svc> (status=absent)
+        Container <svc> Creating
+        Error response from daemon: Conflict. The container name "/<svc>" is
+          already in use by container "<id>"
+      The service never finishes booting, and leftover containers pile up in
+      states Docker cannot reuse.
+    root_cause: |
+      The guard asked `docker inspect -f {{.State.Status}}` and repaired whenever
+      the answer was not "running". That set includes the NORMAL transient states
+      "created" and "restarting", so on every 30 s tick the guard deleted a
+      container that was still starting. A service needing 60-120 s to boot can
+      therefore never boot. The name conflicts came from removing by name while
+      another instance was mid-create.
+    detection:
+      - "grep the guard log for repeated 'repair ... (status=absent)' entries"
+      - "grep for 'Conflict. The container name ... already in use'"
+      - "compare the guard cadence with the service's real boot time; if the
+         guard period is shorter than the boot time, suspect the guard"
+    fix: |
+      Make the readiness test explicit and conservative:
+        running|restarting|created|paused  -> hands off
+        exited|dead|absent                 -> repair
+      Add a per-service cooldown (e.g. 180 s) so a single boot cannot be
+      interrupted twice, and remove by name filter before recreating:
+        for id in $(docker ps -aq --filter "name=^/<svc>$"); do docker rm -f "$id"; done
+      Prefer the container runtime's own `restart: unless-stopped` for crash
+      recovery; only guard the cases the runtime cannot handle (dead state).
+      Lesson: a self-healing loop whose period is shorter than the heal time is a
+      self-inflicted outage. Also consider removing the guard entirely when it is
+      the thing causing churn.
+    evidence: |
+      With the naive guard, HA was deleted every ~60 s and never bound its port.
+      With the guard removed and the real cause (PIT-029) fixed, HA stayed up and
+      served 200 on every probe.
+    refs: []
+    verified: true

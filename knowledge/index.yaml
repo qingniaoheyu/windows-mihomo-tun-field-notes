@@ -326,6 +326,28 @@ entries:
     verified: true
     refs: []
 
+  - id: PIT-029
+    title: "WSL instance is repeatedly terminated, restarting systemd and Docker, so every container restarts and HA returns 502"
+    severity: critical
+    category: wsl-networking
+    affected: ["wsl2", "docker", "homeassistant"]
+    symptom: "containers all show Up N seconds with N resetting every couple of minutes; a slow-booting service never stays up; clients get 502 or 000; WSL uptime keeps growing so it does not look like a reboot"
+    root_cause: "the distro instance is being terminated (systemd reaches shutdown.target, then starts again) even though vmIdleTimeout=-1; each cycle stops Docker and recreates all containers, and the affected service is killed mid-boot"
+    fix: "pin the instance with a persistent client process (e.g. wsl -e sleep infinity) started at logon/startup by a scheduled task; then container restart policies behave normally"
+    verified: true
+    refs: []
+
+  - id: PIT-030
+    title: "A health-check guard that treats created/starting as failure creates an infinite restart loop"
+    severity: high
+    category: process-lifecycle
+    affected: ["docker", "homeassistant"]
+    symptom: "guard log repeats 'repair <svc> (status=absent)' plus 'Conflict. The container name is already in use'; the service never finishes booting; container NAMES get stuck"
+    root_cause: "the guard used 'status != running' as the broken test, which includes the normal transient states created and restarting, so it removed the container during startup on every tick"
+    fix: "only repair on exited/dead/absent; never touch running/created/restarting/paused; add a per-service cooldown and remove all containers by name filter before recreating"
+    verified: true
+    refs: []
+
 # Lookup hints for agents.
 queries:
   - intent: "whole network lost internet after starting proxy"
@@ -344,6 +366,8 @@ queries:
     ids: ["PIT-018", "PIT-019", "PIT-020", "PIT-021"]
   - intent: "LAN devices cannot browse after enabling the proxy"
     ids: ["PIT-025", "PIT-003", "PIT-001"]
+  - intent: "all containers keep restarting / service never stays up"
+    ids: ["PIT-029", "PIT-030", "PIT-004"]
   - intent: "proxied requests fail intermittently"
     ids: ["PIT-027", "PIT-017"]
   - intent: "a client keeps failing to reach a service on an old port"
