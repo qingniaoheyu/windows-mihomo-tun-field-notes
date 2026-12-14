@@ -348,6 +348,17 @@ entries:
     verified: true
     refs: []
 
+  - id: PIT-031
+    title: "Mixed indentation inside the rules list silently truncates it: only the first block of rules loads and MATCH disappears"
+    severity: critical
+    category: config-yaml
+    affected: ["mihomo"]
+    symptom: "foreign sites are unreachable while a handful still work; the log says 'doesn't match any rule using DIRECT'; /rules reports far fewer entries than the config file contains, and MATCH plus every GEOSITE/GEOIP rule are missing"
+    root_cause: "rule entries were emitted with two different indentation levels (2 spaces for an inserted block, 4 for the original). YAML treats the deeper-indented items as children of the previous item, so the top-level list ends after the shallow block"
+    fix: "normalise every rule line to one indentation level, drop comments inside the list, then verify the loaded count through the API rather than trusting a successful config test"
+    verified: true
+    refs: []
+
 # Lookup hints for agents.
 queries:
   - intent: "whole network lost internet after starting proxy"
@@ -366,6 +377,8 @@ queries:
     ids: ["PIT-018", "PIT-019", "PIT-020", "PIT-021"]
   - intent: "LAN devices cannot browse after enabling the proxy"
     ids: ["PIT-025", "PIT-003", "PIT-001"]
+  - intent: "foreign sites blocked even though proxy works"
+    ids: ["PIT-031", "PIT-007", "PIT-008"]
   - intent: "all containers keep restarting / service never stays up"
     ids: ["PIT-029", "PIT-030", "PIT-004"]
   - intent: "proxied requests fail intermittently"

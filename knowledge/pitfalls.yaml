@@ -884,3 +884,62 @@ records:
       served 200 on every probe.
     refs: []
     verified: true
+  - id: PIT-031
+    title: "Mixed indentation inside the rules list silently truncates it: only the first block of rules loads and MATCH disappears"
+    severity: critical
+    category: config-yaml
+    affected: ["mihomo"]
+    symptom: |
+      Browser traffic to many foreign sites fails while a few still work.
+      The core log shows the tell-tale line:
+        [TCP] ... --> stackoverflow.com:443 doesn't match any rule using DIRECT
+      and poisoned resolution for others:
+        [TCP] dial DIRECT ... --> medium.com:443
+          error: dial tcp 157.240.0.35:443: i/o timeout   (a Facebook IP)
+      The decisive check is the API, not the file:
+        GET /rules -> 73 rules
+      while the config file contains 591 rule lines, and the loaded set has NO
+      Match rule and NO GeoSite/GeoIp rule.
+    root_cause: |
+      The rules list contained items at two different indentation levels:
+          rules:
+            - PROCESS-NAME,<app>.exe,DIRECT        <- 2 spaces (inserted block)
+            ...
+              - 'PROCESS-NAME,codex.exe,<group>'   <- 4 spaces (original block)
+      YAML parses the deeper-indented items as children of the preceding item,
+      so the top-level sequence ends at the boundary. Everything after it --
+      including MATCH, GEOSITE and GEOIP -- never becomes a rule.
+      A config test still passes, which is what makes this so dangerous: the file
+      is valid YAML, just not the list the author intended.
+    detection:
+      - "count what the core loaded, not what the file says:
+         curl -s http://127.0.0.1:9091/rules | jq '.rules|length'"
+      - "look for the Match rule:
+         curl -s .../rules | jq '[.rules[]|select(.type==\"Match\")]|length'   # must be 1"
+      - "look for Geo rules: none loaded means GEOSITE/GEOIP are inert"
+      - "scan the file for mixed leading whitespace on list items:
+         grep -nE '^( +)-' <config> | awk -F'-' '{print length($1)}' | sort -u"
+      - "symptom line in the log: 'doesn't match any rule using DIRECT'"
+    fix: |
+      Normalise the whole list to a single indentation level and remove comments
+      from inside it (comments make indentation easy to get wrong), then re-verify
+      through the API:
+        1. extract every item text with a regex that ignores leading whitespace
+        2. re-emit each as "  - <item>" (or consistently 4 spaces)
+        3. mihomo -t to confirm it is valid
+        4. restart, then confirm /rules length equals the expected count and
+           that exactly one Match rule exists
+      Order matters and must be preserved: process/vendor direct rules first,
+      then proxy keyword rules, then MATCH,PROXY last.
+      Also note: a `file://` geox-url is rejected ("unsupported protocol
+      scheme"), so drop it and let the core pick up the local GeoIP/GeoSite
+      files from the working directory instead.
+    evidence: |
+      Before: /rules = 73, no Match, no Geo rules; stackoverflow and amazon went
+      DIRECT and failed; duckduckgo/medium resolved to poisoned addresses.
+      After normalising to a single indentation and removing geox-url:
+      /rules = 591, Match present, GeoSite:CN and GeoIp:cn present.
+      Result: 10/10 sampled foreign sites reachable, and the same three sites
+      also worked through the LAN proxy port.
+    refs: []
+    verified: true

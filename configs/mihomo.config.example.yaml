@@ -208,8 +208,19 @@ tun:
     - 100.64.0.0/10
 
 # GeoSite / GeoIP：本地化，避免启动时下载失败；但正确性应靠上面的显式规则
+# !!! geox-url 的 file:// 协议不被支持(报 unsupported protocol scheme),
+# 直接把 GeoIP.dat / GeoSite.dat 放在工作目录即可，这里不要写 geox-url。
 geodata-mode: true
 geo-auto-update: false
-geox-url:
-  geoip: 'file:///<path>/geoip.metadb'
   geosite: 'file:///<path>/GeoSite.dat'
+# ==================================================================
+# !!! 缩进警告（踩过的最贵的一次）
+# rules 列表里所有条目必须使用【同一个】缩进宽度。
+# 如果在同一列表里混用 2 空格和 4 空格，YAML 会把深缩进的条目当成
+# 上一条的子项，于是核心只加载前一段规则，MATCH / GEOSITE / GEOIP 全部丢失，
+# 表现为"部分国外站点打不开"，而配置测试仍然通过。
+#
+# 每次改完必须用 API 核对实际加载数量，而不是只看配置文件：
+#   curl -s http://127.0.0.1:9091/rules | jq '.rules|length'
+#   curl -s http://127.0.0.1:9091/rules | jq '[.rules[]|select(.type=="Match")]|length'  # 必须为 1
+# ==================================================================
