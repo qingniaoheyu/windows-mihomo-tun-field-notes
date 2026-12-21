@@ -968,9 +968,9 @@ records:
       network-up plus proxy-absent as normal and did nothing: the proxy it had
       stopped itself remained stopped until a manual start.
     detection:
-      - "C:\soft\dsh-watchdog.log: '[RECOVER] ... STILL DOWN' followed by no '[REARM]' line"
+      - "C:\\soft\\dsh-watchdog.log: '[RECOVER] ... STILL DOWN' followed by no '[REARM]' line"
       - "Get-Service MihomoTUN is Stopped and port 7892 is not listening while the PC's own internet works"
-      - "C:\mihomo\svc.log shows a graceful 'Mihomo shutting down'; NSSM Application log has event 1040 (received STOP control)"
+      - "C:\\mihomo\\svc.log shows a graceful 'Mihomo shutting down'; NSSM Application log has event 1040 (received STOP control)"
     fix: |
       Always record the disarm and set pendingRearmAt after a watchdog-initiated
       disarm, regardless of the immediate post-disarm test result. Keep the
