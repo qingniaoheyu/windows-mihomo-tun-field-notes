@@ -359,6 +359,17 @@ entries:
     verified: true
     refs: []
 
+  - id: PIT-032
+    title: "Watchdog re-arms the proxy only if its immediate post-disarm probe succeeds, leaving the proxy stopped after a transient outage"
+    severity: high
+    category: process-lifecycle
+    affected: ["windows", "mihomo-tun", "watchdog"]
+    symptom: "after a reboot or short outage the PC has internet, but LAN devices that use the PC as HTTP proxy cannot reach YouTube or other foreign sites; watchdog log shows DOWN n=1/2, [RECOVER], then 'network after recovery: STILL DOWN' and never a re-arm line"
+    root_cause: "v3 scheduled the delayed re-arm only when the immediate post-disarm network test returned true. If the network needed a few more seconds to recover, the watchdog never set pendingRearmAt, and once connectivity returned it saw network-up + proxy-absent as normal, so MihomoTUN stayed stopped"
+    fix: "always record the disarm and schedule the delayed re-arm after a watchdog-initiated disarm and tune the re-arm using the existing disarm-count window/cooldown"
+    verified: true
+    refs: []
+
 # Lookup hints for agents.
 queries:
   - intent: "whole network lost internet after starting proxy"
@@ -389,3 +400,5 @@ queries:
     ids: ["PIT-026", "PIT-011", "PIT-012"]
   - intent: "foreign sites go direct despite proxy rules"
     ids: ["PIT-008"]
+  - intent: "proxy stays stopped after reboot or transient outage; LAN proxy and YouTube fail"
+    ids: ["PIT-032"]

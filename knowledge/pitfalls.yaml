@@ -943,3 +943,44 @@ records:
       also worked through the LAN proxy port.
     refs: []
     verified: true
+
+  - id: PIT-032
+    title: "Watchdog re-arms the proxy only if its immediate post-disarm probe succeeds, leaving the proxy stopped after a transient outage"
+    severity: high
+    category: process-lifecycle
+    affected: ["windows", "mihomo-tun", "watchdog"]
+    symptom: |
+      After a reboot or a short outage the PC still has internet, but LAN
+      clients using the PC as HTTP proxy get connection failures and YouTube
+      or other foreign sites stop loading. The watchdog log shows the full
+      sequence and then silence:
+        [WARN] DOWN n=1 mihomo=True tun=True
+        [WARN] DOWN n=2 mihomo=True tun=True
+        [RECOVER] reason=network down with mihomo/TUN
+        [RECOVER] network after recovery: STILL DOWN
+      No later "[REARM]" or re-arm-scheduled line appears, and MihomoTUN stays
+      Stopped. The service itself did start with Windows.
+    root_cause: |
+      v3 scheduled the delayed re-arm inside `if ($r)`, where $r is the result
+      of the immediate post-disarm test. When the network needed a few more
+      seconds to settle after the TUN adapter was removed, $r was false, so
+      pendingRearmAt was never set. Once connectivity returned the watchdog saw
+      network-up plus proxy-absent as normal and did nothing: the proxy it had
+      stopped itself remained stopped until a manual start.
+    detection:
+      - "C:\soft\dsh-watchdog.log: '[RECOVER] ... STILL DOWN' followed by no '[REARM]' line"
+      - "Get-Service MihomoTUN is Stopped and port 7892 is not listening while the PC's own internet works"
+      - "C:\mihomo\svc.log shows a graceful 'Mihomo shutting down'; NSSM Application log has event 1040 (received STOP control)"
+    fix: |
+      Always record the disarm and set pendingRearmAt after a watchdog-initiated
+      disarm, regardless of the immediate post-disarm test result. Keep the
+      rolling disarm-count window and cooldown so a genuinely broken proxy
+      cannot flap forever. Deployed fix: C:\soft\dsh-watchdog.ps1 v4.
+    evidence: |
+      2026-12-21 17:07:03/13: two consecutive DOWN probes with mihomo and TUN
+      up -> watchdog disarmed the proxy -> 17:07:24 'STILL DOWN' -> no re-arm
+      was ever logged. The PC still had wired internet all afternoon; only LAN
+      proxy clients were broken. After a manual Start-Service at 22:49 the
+      phone (192.168.31.174) traffic appeared in the mihomo log again.
+    refs: []
+    verified: true

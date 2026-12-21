@@ -1,4 +1,4 @@
-# node-bench.ps1 — 每日实测吞吐量，选出真正最快的节点
+﻿# node-bench.ps1 — 每日实测吞吐量，选出真正最快的节点
 #
 # 为什么需要它：
 #   mihomo 的 url-test 只测"延迟"，而延迟与带宽经常倒挂（432ms/0.78Mbps 优于 1284ms/1.04Mbps）。
@@ -24,7 +24,7 @@ $nodeType   = 'Vless'                                       # 参与测速的节
 $testUrl    = 'https://speed.cloudflare.com/__down?bytes=6000000'
 $logPath    = 'C:\soft\node-bench.log'
 $workDir    = 'C:\soft\bench'
-$minMbps    = 0.3                                           # 低于此值不切换
+$minMbps = 0.05                                           # 低于此值不切换
 # ====================================================================
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -41,11 +41,18 @@ function Log($m) {
   }
 }
 
-# 用 curl 取 JSON，避免 PS 5.1 的 UTF-8 解码问题
+# 用 curl 下载 JSON 到文件，再按 UTF-8 读取。
+# 不要用管道 + Out-String：SYSTEM 计划任务下控制台代码页会把中文/emoji 名解坏，
+# ConvertFrom-Json 失败后会变成 0 个节点（实测 2026-12-14 起每天如此）。
 function Get-ProxiesJson {
-  $raw = & curl.exe -s -m 12 "$api/proxies" 2>$null | Out-String
+  $apiFile = Join-Path $workDir 'api.json'
+  Remove-Item $apiFile -Force -ErrorAction SilentlyContinue
+  & curl.exe -s -m 25 -o $apiFile "$api/proxies" 2>$null | Out-Null
+  if (-not (Test-Path $apiFile)) { return $null }
+  if ((Get-Item $apiFile).Length -lt 100) { return $null }
+  $raw = Get-Content -Path $apiFile -Raw -Encoding UTF8
   if (-not $raw) { return $null }
-  return ($raw | ConvertFrom-Json)
+  try { return ($raw | ConvertFrom-Json) } catch { return $null }
 }
 
 function Set-Node([string]$name) {

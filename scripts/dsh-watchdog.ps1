@@ -1,4 +1,4 @@
-# dsh-watchdog.ps1 — 断网自动恢复守护
+﻿# dsh-watchdog.ps1 — 断网自动恢复守护
 #
 # 为什么需要它：
 #   TUN 类代理一旦出错（自环、路由错乱、核心退出），表现是"整机断网"，
@@ -28,9 +28,18 @@ $tunMatch    = 'Meta|Wintun'                  # TUN 网卡 InterfaceDescription 
 $dnsServers  = @('<host-ip>', '223.5.5.5')    # 恢复后的 DNS
 $logPath     = 'C:\soft\proxy-watchdog.log'
 $checkSec    = 30                             # 检测间隔
+$rearmDelaySec = 60                           # 恢复后多久尝试重新拉起代理
+$maxDisarmsInWindow = 3                       # 窗口内最多拆几次
+$disarmWindowMin = 10                         # 退避统计窗口
+$cooldownMin = 30                             # 超过次数后冷却多久再试
 # ====================================================================
 
 $ErrorActionPreference = 'SilentlyContinue'
+
+# ---- single instance guard ----
+$createdNew = $false
+$script:mutex = New-Object System.Threading.Mutex($true, ('Global\Proxy-Watchdog-' + $serviceName), [ref]$createdNew)
+if (-not $createdNew) { exit 0 }
 
 function Log($m) {
   $line = "{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m
@@ -119,10 +128,36 @@ function Disarm-Proxy($reason) {
   return $ok
 }
 
+function Rearm-Proxy {
+  # Bring back the TUN adapter(s) disabled during disarm, then start the service.
+  $dis = Get-NetAdapter | Where-Object { $_.InterfaceDescription -match $tunMatch -and $_.Status -eq 'Disabled' }
+  foreach ($d in $dis) {
+    Log ("[REARM] enabling adapter: " + $d.Name)
+    Enable-NetAdapter -Name $d.Name -Confirm:$false -EA SilentlyContinue
+  }
+  & sc.exe start $serviceName 2>$null | Out-Null
+  Log '[REARM] proxy restart requested after recovery'
+}
+
 Log '===== watchdog started ====='
 $consecutiveFail = 0
+$pendingRearmAt = $null
+$disarmTimes = @()
 
 while ($true) {
+  # ---- phase 1: delayed re-arm after a recovery ----
+  if ($pendingRearmAt -and (Get-Date) -ge $pendingRearmAt) {
+    $pendingRearmAt = $null
+    $recent = @($disarmTimes | Where-Object { $_ -gt (Get-Date).AddMinutes(-$disarmWindowMin) })
+    if ($recent.Count -ge $maxDisarmsInWindow) {
+      Log ('[REARM] skipped: ' + $recent.Count + ' disarms in last ' + $disarmWindowMin + 'min; next attempt in ' + $cooldownMin + 'min')
+      $pendingRearmAt = (Get-Date).AddMinutes($cooldownMin)
+    } else {
+      Rearm-Proxy
+      Start-Sleep -Seconds 8
+    }
+  }
+
   $proc = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($coreExe)) -EA SilentlyContinue
   $tun  = Get-NetAdapter | Where-Object { $_.InterfaceDescription -match $tunMatch -and $_.Status -eq 'Up' }
   $net  = Test-NetAll
@@ -135,7 +170,14 @@ while ($true) {
     if ($consecutiveFail -ge 2 -and ($proc -or $tun)) {
       $r = Disarm-Proxy 'network down with proxy active'
       $consecutiveFail = 0
-      if ($r) { Log '[WATCHDOG] recovered' }
+      # Always schedule a re-arm after the watchdog itself disarmed the proxy.
+      # Do NOT gate this on $r: the post-disarm probe is often still false for
+      # a few seconds, and gating on it left the proxy stopped forever after a
+      # transient outage (PIT-032, 2026-12-21 17:07).
+      $disarmTimes = @($disarmTimes | Where-Object { $_ -gt (Get-Date).AddHours(-1) })
+      $disarmTimes += (Get-Date)
+      $pendingRearmAt = (Get-Date).AddSeconds($rearmDelaySec)
+      Log ('[WATCHDOG] disarm complete (net_ok=' + $r + '); proxy re-arm scheduled in ' + $rearmDelaySec + 's')
     }
   } else {
     if ($consecutiveFail -gt 0) { Log ("[INFO] back UP (was " + $consecutiveFail + "x)") }
