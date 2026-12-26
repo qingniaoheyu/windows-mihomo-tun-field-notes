@@ -1,4 +1,4 @@
-# Windows 上 mihomo TUN + WSL 旁路由：实战踩坑全记录
+﻿# Windows 上 mihomo TUN + WSL 旁路由：实战踩坑全记录
 
 > 一台 Windows 11 小主机，想同时做到「全屋透明代理」「局域网服务可用」「AI 远程会话不断线」，
 > 结果踩了 31 个坑。这里把每个坑的**现象、根因、判定方法、修复方案、社区佐证**全部记录下来。
@@ -41,9 +41,10 @@
 - [08 · 编码陷阱（PowerShell 5.1 / 中文 / UTF-8）](docs/08-encoding.md)
 - [09 · 把 WSL 服务暴露给局域网](docs/09-services.md)
 - [10 · iOS 的 WiFi 代理为什么形同虚设](docs/10-ios-proxy.md)
+- [11 · Android 全局代理劫持 127.0.0.1：应用「服务器启动失败」](docs/11-android-loopback-proxy-hijack.md) ← 反直觉
 
 ### 可直接用的资产
-- [`knowledge/index.yaml`](knowledge/index.yaml) — 全部 31 个坑的机器可读索引（AI 入口）
+- [`knowledge/index.yaml`](knowledge/index.yaml) — 全部 35 个坑的机器可读索引（AI 入口）
 - [`knowledge/pitfalls.yaml`](knowledge/pitfalls.yaml) — 每个坑的结构化档案
 - [`configs/mihomo.config.example.yaml`](configs/mihomo.config.example.yaml) — 脱敏的可用配置
 - [`scripts/`](scripts/) — 测速、portproxy 自动更新、断网守护脚本
