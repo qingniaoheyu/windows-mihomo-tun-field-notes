@@ -1,4 +1,4 @@
-# Full pitfall records. One record per `id` referenced from knowledge/index.yaml.
+﻿# Full pitfall records. One record per `id` referenced from knowledge/index.yaml.
 # Designed for both human reading and machine parsing. All fields are optional
 # except id/title/symptom/root_cause/fix/verified.
 
@@ -983,4 +983,150 @@ records:
       proxy clients were broken. After a manual Start-Service at 22:49 the
       phone (192.168.31.174) traffic appeared in the mihomo log again.
     refs: []
+    verified: true
+
+  - id: PIT-033
+    title: "Android global http_proxy also proxies 127.0.0.1, so apps that probe a local port fail with 'server start failed'"
+    severity: high
+    category: proxy-semantics
+    affected: ["android", "android-tv", "http-proxy", "loopback"]
+    symptom: |
+      With settings put global http_proxy <pc>:7892 set on an Android TV
+      (MiTV-MFTP0, Android 9), an app that starts a bundled local server and
+      probes it reports failure at launch. The app's own log shows the server
+      bound and listening, yet every health probe against 127.0.0.1 fails:
+        GoProxyManager.startBinary selectedPort=24610
+        GoProxyManager.execNoHup stdout=level=info msg="HTTP server listener ready" port=24610
+        GoProxyManager.waitHealth try=0, ok=false, host=http://127.0.0.1:24610/
+        ...
+        GoProxyManager.waitHealth try=5, ok=false, host=http://127.0.0.1:24610/
+        GoProxyManager.startBlockingForInit health started=false
+        error=Exception:Go proxy health check failed
+      Clearing http_proxy restores the app instantly. YouTube works either way
+      when the proxy is set. The same app works on mobile data (no proxy).
+    root_cause: |
+      Android's global http_proxy does NOT exempt loopback addresses. A request
+      to http://127.0.0.1:<port>/ is handed to the remote proxy on the PC. The
+      proxy then dials 127.0.0.1:<port> from ITS OWN loopback, which is a
+      different machine, finds nothing listening, and answers 502 Bad Gateway.
+      The device's 127.0.0.1 and the proxy host's 127.0.0.1 are unrelated, and
+      the HTTP proxy protocol carries no notion of "source loopback", so the
+      proxy cannot route the request back to the caller.
+    detection:
+      - "adb shell settings get global http_proxy returns a non-:0 value while the app reports failure"
+      - "Direct probe succeeds: adb shell \"printf 'GET /health HTTP/1.0\\r\\n\\r\\n' | toybox nc -w 5 127.0.0.1 <port>\" -> 200 OK"
+      - "Probe via proxy fails: adb shell \"printf 'GET http://127.0.0.1:<port>/ HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' | toybox nc -w 5 <proxy-ip> <proxy-port>\" -> 502 Bad Gateway"
+      - "The mihomo log shows no connection for that request at all (502 is produced before connection logging)"
+    fix: |
+      Point the device proxy at a smart proxy that inspects the request target:
+      loopback targets are answered locally with the exact response the app
+      expects, everything else is forwarded to mihomo. Never point the device
+      straight at mihomo's 7892 when a local-server app must also work.
+      Setting global_http_proxy_exclusion_list does not help on Xiaomi TV.
+    evidence: |
+      2026-12-26: MiTV-MFTP0 (alita, Android 9). http_proxy=192.168.31.211:7892
+      -> waitHealth try=0..5 all false -> health started=false. Direct nc to
+      127.0.0.1:24610 -> 'HTTP/1.0 200 OK ... {"state":"ok"}'. Via 7892 ->
+      'HTTP/1.0 502 Bad Gateway'. Clearing http_proxy -> waitHealth try=1
+      ok=true. Same class of failure reported upstream in openhuman#8162,
+      gugu#2964, cmux#5888.
+    refs:
+      - "docs/11-android-loopback-proxy-hijack.md"
+    verified: true
+
+  - id: PIT-034
+    title: "PAC proxy rules are silently ignored on Android 7/8/9 because PacProcessor and ProxyHandler get battery-optimized away (Google b/110762695)"
+    severity: high
+    category: android-pac
+    affected: ["android-7", "android-8", "android-9", "pac"]
+    symptom: |
+      A PAC file is configured via settings put global global_proxy_pac_url.
+      The PAC server log proves the device fetched it (GET /proxy.pac -> 200).
+      Loopback DIRECT rules inside the PAC take effect, so local-server apps
+      work again, but return "PROXY <host>:7892" has no effect whatsoever:
+      no traffic from the device ever reaches mihomo, so YouTube stops loading.
+      Setting http_proxy or global_http_proxy_host afterwards also silently
+      wipes global_proxy_pac_url back to empty.
+    root_cause: |
+      Per Omnissa KB 86197 (Google bug b/110762695), on Android 7.x, 8.x and
+      9.x the two components that enforce PAC rules - com.android.pacprocessor
+      and com.android.proxyhandler - are not exempt from battery optimization.
+      When they are stopped, apps do not follow the PAC at all; PAC is only
+      honored by the browser/WebView path that fetches it. Fixed in Android 10+.
+      On top of that, ProxySelector.setDefault only receives the PAC when the
+      system chooses PAC mode, and this ROM flips back to static mode whenever
+      a host is written.
+    detection:
+      - "adb shell getprop ro.build.version.release is 7.x/8.x/9.x"
+      - "adb shell ps -A | grep -iE 'pacprocessor|proxyhandler' prints nothing"
+      - "PAC server access log shows one or two fetches only, never a refresh"
+      - "mihomo log shows zero connections from the device IP while the PAC is configured"
+    fix: |
+      Do not rely on PAC on these Android versions. Whitelisting the two
+      packages (dumpsys deviceidle whitelist +com.android.pacprocessor /
+      +com.android.proxyhandler) and manually starting
+      com.android.pacprocessor/.PacService plus
+      com.android.proxyhandler/.ProxyService makes the processes exist, but the
+      system still never reloads the PAC URL, so PROXY directives stay dead.
+      am broadcast -a android.net.proxy.PAC_REFRESH is denied for uid 2000, and
+      toggling airplane mode / Wi-Fi to force a reload kills adb-over-Wi-Fi
+      (and, on TV boxes, the Bluetooth remote). Use a smart proxy instead.
+    evidence: |
+      2026-12-26: Android 9 TV, PAC served correctly and fetched three times at
+      10:40:14; waitHealth recovered to ok=true via the PAC's DIRECT rule, but
+      no device traffic ever reached mihomo. Preventing writes (no host set)
+      keeps global_proxy_pac_url, any http_proxy write clears it. Both PAC
+      packages were absent from ps until started by hand.
+    refs:
+      - "docs/11-android-loopback-proxy-hijack.md"
+      - "https://kb.omnissa.com/s/article/86197"
+    verified: true
+
+  - id: PIT-035
+    title: "A stubbed health endpoint must return the real body, and Windows blocks LAN access to it via auto-generated python.exe block rules"
+    severity: medium
+    category: smart-proxy
+    affected: ["windows", "firewall", "health-check"]
+    symptom: |
+      Two separate traps while running a local smart proxy for a TV:
+      (a) The proxy answers loopback health probes with HTTP 200 and a custom
+      JSON body, yet the app still logs waitHealth ok=false up to 24 times.
+      (b) curl from the PC reaches the proxy on 127.0.0.1, on the LAN IP and on
+      the TUN IP (all 204), but the TV always fails with 'nc: Timeout'.
+    root_cause: |
+      (a) The app parses the health response body, not just the status code.
+      The bundled Go server returns exactly '{"state":"ok"}' with
+      Content-Type application/json; charset=utf-8 and Content-Length 14.
+      Any other body is treated as unhealthy.
+      (b) Windows Firewall had auto-generated inbound Block rules for
+      python.exe ("TCP/UDP Query User{...}") that take precedence over a
+      port-based Allow rule. The port rule alone is not enough.
+    detection:
+      - "Capture the real health response first: adb shell \"printf 'GET /health HTTP/1.0\\r\\n\\r\\n' | toybox nc -w 5 127.0.0.1 <port>\""
+      - "Get-NetFirewallRule | Where-Object { $_.DisplayName -like '*python*' -and $_.Action -eq 'Block' }"
+      - "Local curl succeeds but the LAN client times out -> firewall, not the proxy"
+    fix: |
+      Mirror the real endpoint byte for byte:
+        HTTP/1.0 200 OK
+        Content-Type: application/json; charset=utf-8
+        Content-Length: 14
+
+        {"state":"ok"}
+      For the firewall, keep an inbound Allow rule for the port and remove the
+      per-program Block rules:
+        New-NetFirewallRule -DisplayName "TCP 8899 Any" -Direction Inbound `
+          -LocalPort 8899 -Protocol TCP -Action Allow -Profile Any
+        Get-NetFirewallRule | Where-Object {
+          $_.DisplayName -like "*python*" -and $_.Action -eq 'Block'
+        } | Remove-NetFirewallRule
+      Turning the firewall off entirely does prove the diagnosis, but restore
+      it afterwards, otherwise the machine is left unprotected.
+    evidence: |
+      2026-12-26: with body {"ok":true,"status":"healthy"} the TV logged
+      waitHealth ok=false through try=23. Switching to {"state":"ok"} gave
+      try=0 ok=true on the first attempt. Separately, the proxy was reachable
+      from every local address while the TV timed out; four python.exe Block
+      rules existed and removing them restored LAN access with the firewall on.
+    refs:
+      - "docs/11-android-loopback-proxy-hijack.md"
     verified: true
