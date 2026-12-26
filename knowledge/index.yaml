@@ -1,4 +1,4 @@
-# Machine-readable index of every pitfall encountered in this build.
+﻿# Machine-readable index of every pitfall encountered in this build.
 # This file is the primary entry point for AI agents. Load it first, then read
 # knowledge/pitfalls.yaml for full records by `id`.
 #
@@ -6,7 +6,7 @@
 # loaders without custom logic.
 
 schema_version: 1
-generated: "2026-12-13"
+generated: "2026-12-26"
 maintainer: "xiaodu"
 repo: "qingniaoheyu/windows-mihomo-tun-field-notes"
 
@@ -402,3 +402,35 @@ queries:
     ids: ["PIT-008"]
   - intent: "proxy stays stopped after reboot or transient outage; LAN proxy and YouTube fail"
     ids: ["PIT-032"]
+  - id: PIT-033
+    title: "Android global http_proxy also proxies 127.0.0.1, so apps that probe a local port fail with 'server start failed'"
+    severity: high
+    category: proxy-semantics
+    affected: ["android", "android-tv", "http-proxy", "loopback"]
+    symptom: "with a global http_proxy set on Android TV, an app that starts a bundled local server and health-probes it reports failure at launch; waitHealth try=0..5 all ok=false while the server is bound and 'HTTP server listener ready' appears in its log; clearing http_proxy fixes it instantly"
+    root_cause: "Android's global http_proxy does not exempt loopback. A request to 127.0.0.1:<port> goes to the remote proxy, which dials 127.0.0.1 on ITS OWN machine, finds nothing, and returns 502. The proxy protocol has no notion of 'source loopback', so it cannot route back to the caller"
+    fix: "point the device proxy at a smart proxy that answers loopback targets locally and forwards everything else to mihomo; do not point the device straight at 7892; global_http_proxy_exclusion_list is ignored by this ROM"
+    verified: true
+    refs: ["docs/11-android-loopback-proxy-hijack.md"]
+
+  - id: PIT-034
+    title: "PAC proxy rules are silently ignored on Android 7/8/9 because PacProcessor and ProxyHandler get battery-optimized away (Google b/110762695)"
+    severity: high
+    category: android-pac
+    affected: ["android-7", "android-8", "android-9", "pac"]
+    symptom: "the PAC file is fetched (server log shows GET /proxy.pac 200) and its DIRECT rules work, but PROXY directives have no effect: no device traffic reaches the proxy and foreign sites stop loading; writing http_proxy or global_http_proxy_host silently clears global_proxy_pac_url"
+    root_cause: "on Android 7.x/8.x/9.x com.android.pacprocessor and com.android.proxyhandler are not exempt from battery optimization, so once stopped apps ignore PAC entirely and only the browser/WebView path honors it; fixed in Android 10+ (Google b/110762695). This ROM also reverts to static proxy mode whenever a host is written"
+    fix: "do not rely on PAC on these versions; whitelisting both packages and starting .PacService/.ProxyService makes the processes exist but the system never reloads the PAC, and PAC_REFRESH broadcasts are denied for uid 2000; use a smart proxy instead"
+    verified: true
+    refs: ["docs/11-android-loopback-proxy-hijack.md", "https://kb.omnissa.com/s/article/86197"]
+
+  - id: PIT-035
+    title: "A stubbed health endpoint must return the real body, and Windows blocks LAN access to it via auto-generated python.exe block rules"
+    severity: medium
+    category: smart-proxy
+    affected: ["windows", "firewall", "health-check"]
+    symptom: "the local smart proxy answers loopback probes with HTTP 200 and a custom body yet the app still logs ok=false; separately, curl reaches the proxy from every local address but the LAN client always times out"
+    root_cause: "the app parses the health body, not just the status code (the bundled server returns exactly {\"state\":\"ok\"} with Content-Type application/json; charset=utf-8 and Content-Length 14); and Windows Firewall had auto-generated inbound Block rules for python.exe that outrank a port-based Allow rule"
+    fix: "mirror the real endpoint byte for byte, and keep an inbound Allow rule for the port while removing the per-program Block rules; turning the firewall off proves the diagnosis but must be undone"
+    verified: true
+    refs: ["docs/11-android-loopback-proxy-hijack.md"]
