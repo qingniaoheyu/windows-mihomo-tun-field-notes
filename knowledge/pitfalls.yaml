@@ -1,4 +1,4 @@
-﻿# Full pitfall records. One record per `id` referenced from knowledge/index.yaml.
+# Full pitfall records. One record per `id` referenced from knowledge/index.yaml.
 # Designed for both human reading and machine parsing. All fields are optional
 # except id/title/symptom/root_cause/fix/verified.
 
@@ -1129,4 +1129,85 @@ records:
       rules existed and removing them restored LAN access with the firewall on.
     refs:
       - "docs/11-android-loopback-proxy-hijack.md"
+    verified: true
+
+  - id: PIT-036
+    title: "mihomo url-test selects by latency, not bandwidth; use type: select + an external benchmark to pick by bandwidth+stability"
+    severity: medium
+    category: proxy-node
+    affected: ["mihomo", "airport", "node-selection"]
+    symptom: |
+      The auto group repeatedly picked a Japan node whose health-check delay
+      was the lowest (~120ms), while downloading 3MB through it measured only
+      tens of KB/s; a slower-looking node (~480ms delay) delivered over
+      1.2MB/s. YouTube pages loaded at ~286KB/s and throughput varied by a
+      factor of 4 between runs minutes apart.
+    root_cause: |
+      mihomo's url-test type only performs the health-check URL and ranks
+      nodes by request latency. Latency is not bandwidth: a node can answer
+      generate_204 quickly while its data path is throttled. Also url-test
+      re-elects on its own interval and cannot be pinned, so a manual switch
+      is overwritten. The desired policy "prefer Japan, pick the fastest and
+      most stable Japan node, fall back to other regions only if Japan is
+      down" therefore cannot be expressed with a plain url-test.
+    detection:
+      - "GET /proxies/<group> -> now is the lowest-latency node while curl through it gives a low speed_download"
+      - "curl -x http://127.0.0.1:7892 -o NUL -w %{speed_download} --max-time 15 https://speed.cloudflare.com/__down?bytes=3000000"
+    fix: |
+      Change the Japan group from type: url-test to type: select and drive
+      it from an external benchmark script (see scripts/speed_select.py):
+        - per node: delay x3 (stability = success ratio), download 1.5MB
+          for throughput
+        - reject stability < 60% or throughput = 0
+        - score = speed*0.9 - delay*0.01 ; pick highest
+        - PUT /proxies/<group> with {"name": best} to pin it
+      Wrap it in a scheduled task that runs every 15 minutes and logs each
+      run, so the policy keeps re-evaluating as node speeds drift.
+      The main fallback group becomes: [日本-自动, 自动选择, 故障转移] with
+      type: fallback so other regions are only used if Japan fails.
+    evidence: |
+      2026-12-31: per-node 3MB download benchmark over Japan nodes
+      JP3 1209KB/s, JP10 1056, JP1 1007, JP9 787, JP8 605, JP7 568,
+      JP2 531, JP6 405, JP5 47, JP4 41. url-test had selected by delay
+      (120ms JP10) and the measured speed through it was only 286KB/s at
+      one point, then 803-1231KB/s later - i.e. both mis-selection and
+      heavy drift. Dropped JP4/JP5 from the group and pinned the rest
+      via the script.
+    refs:
+      - "scripts/node-bench.ps1"
+      - "scripts/speed_select.py"
+    verified: true
+
+  - id: PIT-037
+    title: "A foreign site with no rule falls through to MATCH,DIRECT and fails TLS handshake; add a DOMAIN-SUFFIX rule"
+    severity: high
+    category: mihomo-config
+    affected: ["mihomo", "rules"]
+    symptom: |
+      The proxy works and other foreign sites load, but one site
+      (jable.tv) fails: direct and proxied curl both end with
+      "schannel: failed to receive handshake, SSL/TLS connection failed",
+      while a per-node delay test of the same URL succeeds (260-490ms on
+      HK1/JP3/JP9).
+    root_cause: |
+      No rule matched the domain, so it fell through to the final
+      MATCH,DIRECT. The site is blocked on direct connections, so the TLS
+      handshake never completes even though the proxy CONNECT returns 200
+      (mihomo itself still dialed it DIRECT).
+    detection:
+      - "GET /rules (via API) and check which rule matches the domain; if none -> MATCH"
+      - "curl --noproxy '*' https://<site> and curl -x 127.0.0.1:7892 https://<site> both fail while /proxies/<node>/delay?url=https://<site> succeeds"
+    fix: |
+      Add an explicit rule before MATCH, e.g.
+        - DOMAIN-SUFFIX,<site>,<proxy-group>
+      reload the config, then verify the rule shows in /rules and that a
+      proxied curl now reaches the site. A 403 from the site means the
+      connection arrived (site-side rejection), not a proxy failure.
+    evidence: |
+      2026-12-31: jable.tv resolved to 118.193.202.219 and matched no rule
+      (fell to MATCH,DIRECT). Direct and proxied curl both failed the TLS
+      handshake; delay tests via HK1/JP3/JP9 returned 263-487ms. Adding
+      DOMAIN-SUFFIX,jable.tv,超实惠加速 and reloading made the rule match
+      and curl through the proxy return 403 in 0.59s.
+    refs: []
     verified: true
