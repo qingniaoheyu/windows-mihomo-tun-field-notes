@@ -1,4 +1,4 @@
-﻿# Machine-readable index of every pitfall encountered in this build.
+# Machine-readable index of every pitfall encountered in this build.
 # This file is the primary entry point for AI agents. Load it first, then read
 # knowledge/pitfalls.yaml for full records by `id`.
 #
@@ -6,7 +6,7 @@
 # loaders without custom logic.
 
 schema_version: 1
-generated: "2026-12-26"
+generated: "2026-12-31"
 maintainer: "xiaodu"
 repo: "qingniaoheyu/windows-mihomo-tun-field-notes"
 
@@ -371,6 +371,28 @@ entries:
     refs: []
 
 # Lookup hints for agents.
+  - id: PIT-036
+    title: "mihomo url-test picks by latency, not bandwidth; to select a node by bandwidth+stability switch the group to select and drive it from an external benchmark script"
+    severity: medium
+    category: proxy-node
+    affected: ["mihomo", "airport", "node-selection"]
+    symptom: "the auto group keeps picking the node with the lowest delay (~120ms) while its real throughput is only tens of KB/s, while another node at ~480ms delivers ~1.2MB/s; YouTube loads at ~286KB/s and varies wildly"
+    root_cause: "mihomo url-test only measures request latency on the health-check URL; latency is not bandwidth and does not reflect a low-throughput node; url-test also re-selects on its own interval and cannot be pinned"
+    fix: "convert the preferred group (e.g. a Japan-only group) to type: select and run an external benchmark script that tests latency (3 tries), stability (success ratio) and download throughput per node, then switches the group via PUT /proxies/{group}; schedule it every 15 min and log each run"
+    verified: true
+    refs: ["scripts/node-bench.ps1", "scripts/speed_select.py"]
+
+  - id: PIT-037
+    title: "A foreign site with no rule falls through to MATCH,DIRECT and fails TLS handshake; add an explicit DOMAIN-SUFFIX rule"
+    severity: high
+    category: mihomo-config
+    affected: ["mihomo", "rules"]
+    symptom: "proxy and other foreign sites work, but one specific foreign site (jable.tv) times out with schannel failed to receive handshake, both direct and through the proxy; its per-node delay test succeeds (260-490ms)"
+    root_cause: "no rule matched the domain, so it hit the final MATCH,DIRECT; the site is blocked on direct connections, so the TLS handshake never completes even though the proxy CONNECT returns 200"
+    fix: "add an explicit rule before MATCH, e.g. DOMAIN-SUFFIX,<site>,<proxy-group>; reload and verify the match via /rules API and a proxied curl (403 from the site means the connection now reaches it)"
+    verified: true
+    refs: []
+
 queries:
   - intent: "whole network lost internet after starting proxy"
     ids: ["PIT-001", "PIT-002", "PIT-003"]
@@ -434,3 +456,7 @@ queries:
     fix: "mirror the real endpoint byte for byte, and keep an inbound Allow rule for the port while removing the per-program Block rules; turning the firewall off proves the diagnosis but must be undone"
     verified: true
     refs: ["docs/11-android-loopback-proxy-hijack.md"]
+  - intent: "auto group picks a slow node; latency low but bandwidth tiny"
+    ids: ["PIT-036", "PIT-018", "PIT-019"]
+  - intent: "one foreign site fails TLS handshake while other sites and the proxy work"
+    ids: ["PIT-037", "PIT-008", "PIT-031"]
